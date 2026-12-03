@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -267,7 +268,7 @@ func TestProgressGoesToHistoryAndDeleteHidesIt(t *testing.T) {
 
 // TestCompanionPairSyncAndHandoff pairs the core with a real desktop
 // companion server: the pairing brings the desktop's sessions, settings and
-// history over, and a handoff reaches the TV's event stream.
+// history over, and the TV plays the episode named by the desktop's handoff.
 func TestCompanionPairSyncAndHandoff(t *testing.T) {
 	desk, _ := hub.OpenLog("")
 	desk.Record(hub.Item{Source: hub.Bili, ID: "BV9", Title: "桌面看的", Progress: 90 * time.Second, WatchedAt: time.Now().Add(-time.Minute)})
@@ -316,13 +317,36 @@ func TestCompanionPairSyncAndHandoff(t *testing.T) {
 	for srv.Online() == 0 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if srv.Handoff(companion.Handoff{Item: hub.Item{Source: hub.Bili, ID: "BV9", Title: "桌面看的"}, PositionSec: 90}) != 1 {
-		t.Fatal("the TV's event stream is not up")
-	}
-	p := readEvent(t, events, EvHandoff)
-	card := p["card"].(map[string]any)
-	if card["id"] != "BV9" || card["source"] != "bili" || p["positionSec"].(float64) != 90 {
-		t.Fatalf("handoff = %v", p)
+	for _, tc := range []struct {
+		name                 string
+		count, number, index int
+	}{
+		{"movie", 1, 1, 0},
+		{"series first", 3, 1, 0},
+		{"series last", 3, 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fakeTVBox(t, tc.count)
+			api := apiClient{t: t, base: c.Info().APIBaseURL, tok: c.Info().Token}
+			api.do("POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: source.URL + "/config.json"}, nil)
+
+			it := hub.Item{Source: hub.TVBox, ID: "cms::42", Episode: tc.number, Progress: 42 * time.Second}
+			if srv.Handoff(companion.Handoff{Item: it, Episode: tc.index, PositionSec: 42}) != 1 {
+				t.Fatal("the TV's event stream is not up")
+			}
+			p := readEvent(t, events, EvHandoff)
+			card := p["card"].(map[string]any)
+			if card["id"] != it.ID || card["source"] != string(it.Source) || card["episode"] != float64(tc.number) ||
+				p["episode"] != float64(tc.index) || p["positionSec"] != float64(42) {
+				t.Fatalf("handoff = %v", p)
+			}
+			req := PlayRequest{Source: Mode(card["source"].(string)), ID: card["id"].(string), EpisodeIndex: int(p["episode"].(float64))}
+			var session PlaySession
+			api.do("POST", "/api/v1/play", req, &session)
+			if len(session.Episodes) != tc.count || session.CurrentEpisodeIndex != tc.index || !strings.HasPrefix(session.Subtitle, fmt.Sprintf("第%d集", tc.number)) {
+				t.Fatalf("played %q at index %d of %d episodes", session.Subtitle, session.CurrentEpisodeIndex, len(session.Episodes))
+			}
+		})
 	}
 	var st map[string]any
 	call(t, c, "GET", "/api/v1/companion/status", nil, &st)

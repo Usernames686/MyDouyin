@@ -164,12 +164,11 @@ type Event struct {
 // Handoff.
 const EvHandoff = "companion.handoff"
 
-// Handoff is what the desktop sends to continue on the TV: the hub item
-// (source, id, episode, progress) and the episode index.
+// Handoff is what the desktop sends to continue playback on the TV.
 type Handoff struct {
 	Item        hub.Item `json:"item"`
 	PositionSec int      `json:"positionSec"`
-	Episode     int      `json:"episode"`
+	Episode     int      `json:"episode"` // 0-based playback index (Item.Episode is the 1-based history number).
 }
 
 // keyPair is an X25519 key for one pairing.

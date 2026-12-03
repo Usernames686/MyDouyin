@@ -18,17 +18,21 @@ import (
 
 // fakeTVBox is a subscription with one CMS JSON site and one live
 // playlist, all served from srv.
-func fakeTVBox(t *testing.T) *httptest.Server {
+func fakeTVBox(t *testing.T, episodeCount int) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	base := srv.URL
+	episodes := make([]string, episodeCount)
+	for i := range episodes {
+		episodes[i] = fmt.Sprintf("第%d集$%s/v/%d.m3u8", i+1, base, i+1)
+	}
 	vod := func(withPlay bool) map[string]any {
-		v := map[string]any{"vod_id": "42", "vod_name": "三体", "vod_pic": base + "/pic.jpg", "vod_remarks": "全2集", "vod_year": "2026", "type_name": "科幻"}
+		v := map[string]any{"vod_id": "42", "vod_name": "三体", "vod_pic": base + "/pic.jpg", "vod_remarks": fmt.Sprintf("全%d集", episodeCount), "vod_year": "2026", "type_name": "科幻"}
 		if withPlay {
 			v["vod_play_from"] = "m3u8线路"
-			v["vod_play_url"] = "第1集$" + base + "/v/1.m3u8#第2集$" + base + "/v/2.m3u8"
+			v["vod_play_url"] = strings.Join(episodes, "#")
 			v["vod_content"] = "地球往事"
 		}
 		return v
@@ -101,7 +105,7 @@ func (a apiClient) do(method, path string, in, out any) {
 }
 
 func TestTVBoxSubscriptionToPlayback(t *testing.T) {
-	srv := fakeTVBox(t)
+	srv := fakeTVBox(t, 2)
 	c, err := Start(t.TempDir(), t.TempDir(), Config{})
 	if err != nil {
 		t.Fatal(err)

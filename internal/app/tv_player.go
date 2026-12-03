@@ -2379,7 +2379,7 @@ func (a *app) tvCastMenu(c *ui.Context, tp *tvPlayer) {
 		}
 		if srv := a.comp.srv; srv != nil && srv.Online() > 0 && choice(c.Key("tv-handoff"), "发送到客厅 MyDouyin TV", false).Clicked() {
 			tp.castOpen = false
-			a.tvSendToLivingRoom(tp)
+			a.tvSendToLivingRoom(tp, srv.Handoff)
 		}
 		if tp.cast != nil && choice(c, "断开投屏", false).Clicked() {
 			tp.castOpen = false
