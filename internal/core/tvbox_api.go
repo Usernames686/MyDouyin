@@ -40,7 +40,7 @@ type tvboxAPI interface {
 }
 
 func (c *Core) tvbox() (tvboxAPI, error) {
-	a, err := c.mode(ModeTVBox)
+	a, err := c.modeLocked(ModeTVBox)
 	if err != nil {
 		return nil, err
 	}

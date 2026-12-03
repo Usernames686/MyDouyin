@@ -237,7 +237,7 @@ func (m *dyMode) Danmaku(ctx context.Context, id string, _, seg int) ([]DanmakuI
 	return out, nil
 }
 
-func (m *dyMode) LiveDanmaku(ctx context.Context, roomID string, send func(DanmakuItem)) error {
+func (m *dyMode) LiveDanmaku(ctx context.Context, roomID string, connected func(), send func(DanmakuItem)) error {
 	v, err := m.c.LiveRoom(ctx, roomID)
 	if err != nil {
 		if errors.Is(err, dy.ErrLiveEnded) {
@@ -246,6 +246,7 @@ func (m *dyMode) LiveDanmaku(ctx context.Context, roomID string, send func(Danma
 		return dyErr(err)
 	}
 	poll := m.c.LivePoll(*v.Live)
+	connected()
 	fails := 0
 	for ctx.Err() == nil {
 		msgs, wait, err := poll(ctx)
@@ -382,15 +383,21 @@ func (m *dyMode) Trim() {
 	m.videos.clear()
 }
 
+func (m *dyMode) Close() {
+	m.pages.pending.Wait()
+	m.notes.pending.Wait()
+}
+
 // --- what Douyin and TikTok share: dy.Video lists and their play ---
 
 // cursorPages keeps the pagers of the lists the TV pages through: a page's
 // nextCursor names the pager that gives the next, as dy's lists page by
 // state, not by a cursor the API could pass back.
 type cursorPages[T any] struct {
-	mu    sync.Mutex
-	m     map[string]*pagerSlot[T]
-	order []string
+	pending sync.WaitGroup // a canceled request's pager can still save refreshed cookies
+	mu      sync.Mutex
+	m       map[string]*pagerSlot[T]
+	order   []string
 }
 
 type pagerSlot[T any] struct {
@@ -422,12 +429,12 @@ func (p *cursorPages[T]) page(ctx context.Context, key, cursor string, start fun
 		err   error
 	}
 	got := make(chan answer, 1)
-	go func() { // dy's calls take no context
+	p.pending.Go(func() { // dy's calls take no context
 		slot.mu.Lock()
 		defer slot.mu.Unlock()
 		items, err := slot.next()
 		got <- answer{items, err}
-	}()
+	})
 	var a answer
 	select {
 	case a = <-got:

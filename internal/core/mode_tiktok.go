@@ -340,3 +340,8 @@ func (m *ttMode) Trim() {
 	m.notes.clear()
 	m.videos.clear()
 }
+
+func (m *ttMode) Close() {
+	m.pages.pending.Wait()
+	m.notes.pending.Wait()
+}

@@ -31,8 +31,9 @@ type adapter interface {
 	Report(ctx context.Context, r ProgressReport) error
 	Interact(ctx context.Context, in Interaction) (PlayActions, error)
 	Danmaku(ctx context.Context, id string, ep, seg int) ([]DanmakuItem, error)
-	// LiveDanmaku sends roomID's bullet comments to send until ctx ends.
-	LiveDanmaku(ctx context.Context, roomID string, send func(DanmakuItem)) error
+	// LiveDanmaku calls connected when profile setup is done, then streams
+	// roomID's bullet comments until ctx ends.
+	LiveDanmaku(ctx context.Context, roomID string, connected func(), send func(DanmakuItem)) error
 	// Image fetches a cover the site guards (Referer, signed HEIC, proxy);
 	// ok false leaves it to the plain fetch.
 	Image(ctx context.Context, rawURL string) (data []byte, contentType string, ok bool, err error)
@@ -97,7 +98,7 @@ func (base) Interact(context.Context, Interaction) (PlayActions, error) {
 func (base) Danmaku(context.Context, string, int, int) ([]DanmakuItem, error) {
 	return nil, ErrUnsupported("该模式没有弹幕")
 }
-func (base) LiveDanmaku(context.Context, string, func(DanmakuItem)) error {
+func (base) LiveDanmaku(context.Context, string, func(), func(DanmakuItem)) error {
 	return ErrUnsupported("该模式没有直播弹幕")
 }
 func (base) Image(context.Context, string) ([]byte, string, bool, error) {
@@ -167,15 +168,13 @@ func (l *lazyMode) get(e *env) (adapter, error) {
 	return a, nil
 }
 
-// reset closes the adapter so the next use builds it again, as after a
-// companion import replaced its session files.
+// reset finishes closing the adapter before the next use can rebuild it.
 func (l *lazyMode) reset() {
 	l.mu.Lock()
-	a := l.a
-	l.a = nil
-	l.mu.Unlock()
-	if a != nil {
-		a.Close()
+	defer l.mu.Unlock()
+	if l.a != nil {
+		l.a.Close()
+		l.a = nil
 	}
 }
 

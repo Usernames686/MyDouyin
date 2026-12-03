@@ -921,7 +921,7 @@ func (b *biliMode) playLive(ctx context.Context, scope *PlayScope, room int64, r
 	return s, nil
 }
 
-func (b *biliMode) LiveDanmaku(ctx context.Context, roomID string, send func(DanmakuItem)) error {
+func (b *biliMode) LiveDanmaku(ctx context.Context, roomID string, connected func(), send func(DanmakuItem)) error {
 	room, _ := strconv.ParseInt(roomID, 10, 64)
 	if room <= 0 {
 		return errBadRequest("缺少 roomId")
@@ -934,6 +934,7 @@ func (b *biliMode) LiveDanmaku(ctx context.Context, roomID string, send func(Dan
 	if err != nil {
 		return err
 	}
+	connected()
 	<-ctx.Done()
 	stop()
 	return nil

@@ -39,9 +39,9 @@ func (c *Core) remoteRoutes() http.Handler {
 	}
 	h("POST /remote/api/search", c.remoteSearch)
 	h("POST /remote/api/open", c.remoteOpen)
-	h("POST /remote/api/source", c.remoteSource)
-	h("POST /remote/api/proxy", c.remoteProxy)
-	h("POST /remote/api/cookie", c.remoteCookie)
+	h("POST /remote/api/source", c.usingModes(c.remoteSource))
+	h("POST /remote/api/proxy", c.usingModes(c.remoteProxy))
+	h("POST /remote/api/cookie", c.usingModes(c.remoteCookie))
 	h("POST /remote/api/key", c.remotePressKey)
 	return mux
 }
@@ -200,7 +200,7 @@ func (c *Core) remoteCookie(r *http.Request) (any, error) {
 	if !ok {
 		return nil, errBadRequest("请选择要登录的模式")
 	}
-	a, err := c.mode(m)
+	a, err := c.modeLocked(m)
 	if err != nil {
 		return nil, err
 	}

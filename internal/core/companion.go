@@ -67,15 +67,21 @@ func (s *companionState) built(m Mode, a adapter) {
 	}
 }
 
+func (s *companionState) updateEngine() {
+	s.c.profileMu.RLock()
+	defer s.c.profileMu.RUnlock()
+	if a := s.c.modes[ModeTVBox].loaded(); a != nil {
+		s.built(ModeTVBox, a)
+	}
+}
+
 func (s *companionState) onStatus(online bool) {
 	peer, paired := s.client.Paired()
 	s.c.env.events.Emit(EvCompanionStatus, map[string]any{"paired": paired, "online": online, "peerName": peer.Name})
 	if !online {
 		return
 	}
-	if a := s.c.modes[ModeTVBox].loaded(); a != nil {
-		s.built(ModeTVBox, a)
-	}
+	s.updateEngine()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -215,11 +221,7 @@ func (c *Core) compUnpair(*http.Request) (any, error) {
 		return nil, err
 	}
 	c.env.events.Emit(EvCompanionStatus, map[string]any{"paired": false, "online": false, "peerName": ""})
-	if a := c.modes[ModeTVBox].loaded(); a != nil {
-		if e, ok := a.(externalEngine); ok {
-			_ = e.SetExternalEngine("")
-		}
-	}
+	c.comp.updateEngine()
 	return map[string]bool{"ok": true}, nil
 }
 
@@ -279,6 +281,12 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 		if !ok {
 			continue
 		}
+		if n == 0 {
+			// Close may flush local state. Do it before the first importable file.
+			c.profileMu.Lock()
+			defer c.profileMu.Unlock()
+			c.resetModes()
+		}
 		if rel == "Douyin/settings.json" {
 			if err := c.importDesktopSettings(f.Data); err != nil {
 				return n, err
@@ -290,11 +298,6 @@ func (c *Core) importFiles(files []companion.File) (int, error) {
 			return n, err
 		}
 		n++
-	}
-	if n > 0 {
-		for _, l := range c.modes {
-			l.reset()
-		}
 	}
 	return n, nil
 }
