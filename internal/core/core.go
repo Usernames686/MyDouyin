@@ -10,11 +10,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,22 +151,85 @@ func (c *Core) listen() error {
 	return nil
 }
 
-// lanIP is this device's address on its LAN: the one its default route
-// leaves from (dialing UDP sends nothing).
+type lanIface struct {
+	name  string
+	flags net.Flags
+	addrs []net.Addr
+}
+
+// lanIP finds the IPv4 address to advertise in the phone remote's QR code.
 func lanIP() string {
-	if conn, err := net.Dial("udp", "223.5.5.5:53"); err == nil {
-		defer conn.Close()
-		if ip := conn.LocalAddr().(*net.UDPAddr).IP.To4(); ip != nil {
-			return ip.String()
+	var routeIP net.IP
+	if conn, err := net.Dial("udp4", "223.5.5.5:53"); err == nil {
+		routeIP = conn.LocalAddr().(*net.UDPAddr).IP // dialing UDP sends nothing
+		conn.Close()
+	}
+	all, _ := net.Interfaces()
+	var ifaces []lanIface
+	for _, iface := range all {
+		addrs, _ := iface.Addrs()
+		ifaces = append(ifaces, lanIface{iface.Name, iface.Flags, addrs})
+	}
+	return pickLANIP(routeIP, ifaces)
+}
+
+func (iface lanIface) usable() bool {
+	if iface.flags&net.FlagUp == 0 || iface.flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		return false
+	}
+	name := strings.ToLower(iface.name)
+	if strings.TrimRight(name, "0123456789") == "lo" { // lo, lo0, etc.
+		return false
+	}
+	for _, prefix := range []string{
+		"tun", "utun", "tap", "wg", "wintun", "wireguard", "tailscale", "ppp", "zt",
+		"docker", "veth", "bridge", "loopback", "clash", "mihomo", "surge", "sing-box", "singbox",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return false
 		}
 	}
-	addrs, _ := net.InterfaceAddrs()
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil {
-			return n.IP.String()
+	return true
+}
+
+var (
+	benchmarkPrefix = netip.MustParsePrefix("198.18.0.0/15")
+	homeLANPrefix   = netip.MustParsePrefix("192.168.0.0/16")
+	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+func pickLANIP(routeIP net.IP, ifaces []lanIface) string {
+	best, bestRank := "127.0.0.1", 0
+	for _, iface := range ifaces {
+		if !iface.usable() {
+			continue
+		}
+		for _, addr := range iface.addrs {
+			n, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(n.IP.To4())
+			if !ok || !ip.IsGlobalUnicast() || benchmarkPrefix.Contains(ip) {
+				continue
+			}
+			rank := 1
+			switch {
+			case ip.IsPrivate() && n.IP.Equal(routeIP):
+				return ip.String()
+			case homeLANPrefix.Contains(ip):
+				rank = 4
+			case ip.IsPrivate():
+				rank = 3
+			case cgnatPrefix.Contains(ip):
+				rank = 2
+			}
+			if rank > bestRank {
+				best, bestRank = ip.String(), rank
+			}
 		}
 	}
-	return "127.0.0.1"
+	return best
 }
 
 // Info is the running core's addresses and token.
