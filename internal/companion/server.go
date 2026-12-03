@@ -81,7 +81,7 @@ type Server struct {
 	codeExp  time.Time
 	codeMiss int
 	nonces   map[string]time.Time
-	streams  map[string]map[chan Event]struct{} // device id -> its open event streams
+	streams  map[string]map[chan Event]context.CancelFunc // device id -> its open event streams
 
 	ln   net.Listener
 	srv  *http.Server
@@ -90,7 +90,7 @@ type Server struct {
 
 // NewServer loads the pairings in cfg.StateDir.
 func NewServer(cfg ServerConfig, h Handlers) *Server {
-	s := &Server{cfg: cfg, h: h, nonces: map[string]time.Time{}, streams: map[string]map[chan Event]struct{}{}}
+	s := &Server{cfg: cfg, h: h, nonces: map[string]time.Time{}, streams: map[string]map[chan Event]context.CancelFunc{}}
 	if b, err := os.ReadFile(s.statePath()); err == nil {
 		_ = json.Unmarshal(b, &s.state)
 	}
@@ -197,20 +197,22 @@ func (s *Server) Forget(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.state.Devices, id)
+	s.closeStreamsLocked(id)
 	return s.saveLocked()
+}
+
+func (s *Server) closeStreamsLocked(id string) {
+	for _, cancel := range s.streams[id] {
+		cancel()
+	}
+	delete(s.streams, id)
 }
 
 // Online is how many TVs hold an event stream open.
 func (s *Server) Online() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	n := 0
-	for _, subs := range s.streams {
-		if len(subs) > 0 {
-			n++
-		}
-	}
-	return n
+	return len(s.streams)
 }
 
 // Handoff sends h to every connected TV and says how many got it.
@@ -304,6 +306,7 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	s.closeStreamsLocked(req.DeviceID)
 	s.state.Devices[req.DeviceID] = Device{ID: req.DeviceID, Name: req.DeviceName, Key: hex.EncodeToString(key), PairedAt: time.Now()}
 	err = s.saveLocked()
 	s.mu.Unlock()
@@ -454,25 +457,35 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	defer conn.CloseNow()
 	ch := make(chan Event, 16)
 	s.mu.Lock()
-	if s.streams[d.ID] == nil {
-		s.streams[d.ID] = map[chan Event]struct{}{}
+	// The device may have been forgotten or paired again during the upgrade.
+	if current, ok := s.state.Devices[d.ID]; !ok || current.Key != d.Key {
+		s.mu.Unlock()
+		return
 	}
-	s.streams[d.ID][ch] = struct{}{}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	if s.streams[d.ID] == nil {
+		s.streams[d.ID] = map[chan Event]context.CancelFunc{}
+	}
+	s.streams[d.ID][ch] = cancel
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		delete(s.streams[d.ID], ch)
+		if len(s.streams[d.ID]) == 0 {
+			delete(s.streams, d.ID)
+		}
 		s.mu.Unlock()
 	}()
-	ctx := conn.CloseRead(r.Context())
+	ctx = conn.CloseRead(ctx)
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			conn.Close(websocket.StatusNormalClosure, "")
 			return
 		case ev := <-ch:
 			b, err := seal(key, dirResponse, ev)

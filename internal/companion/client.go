@@ -39,13 +39,19 @@ type Client struct {
 
 	mu      sync.Mutex
 	pairing *Pairing
+	streams map[context.Context]context.CancelFunc
 	online  atomic.Bool
-	wake    chan struct{} // a new pairing: Run connects now, not after its backoff
+	wake    chan struct{} // a pairing change wakes Run from its backoff
 }
 
 // NewClient loads the pairing kept at path.
 func NewClient(path, deviceID, deviceName string) *Client {
-	c := &Client{path: path, deviceID: deviceID, deviceName: deviceName, http: &http.Client{Timeout: 30 * time.Second}, wake: make(chan struct{}, 1)}
+	c := &Client{
+		path: path, deviceID: deviceID, deviceName: deviceName,
+		http:    &http.Client{Timeout: 30 * time.Second},
+		streams: make(map[context.Context]context.CancelFunc),
+		wake:    make(chan struct{}, 1),
+	}
 	if b, err := os.ReadFile(path); err == nil {
 		var p Pairing
 		if json.Unmarshal(b, &p) == nil && p.Key != "" {
@@ -106,24 +112,22 @@ func (c *Client) Pair(ctx context.Context, host string, port int, code string) (
 		DeviceID: c.deviceID,
 		Key:      hex.EncodeToString(key),
 	}
-	if err := c.save(p); err != nil {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.saveLocked(p); err != nil {
 		return Peer{}, err
 	}
-	c.mu.Lock()
 	c.pairing = p
-	c.mu.Unlock()
-	select {
-	case c.wake <- struct{}{}:
-	default:
-	}
+	c.pairingChangedLocked()
 	return p.Peer, nil
 }
 
 // Unpair forgets the desktop.
 func (c *Client) Unpair() error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.pairing = nil
-	c.mu.Unlock()
+	c.pairingChangedLocked()
 	c.online.Store(false)
 	if err := os.Remove(c.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -143,13 +147,18 @@ func (c *Client) Rehost(p Peer) {
 		return
 	}
 	c.pairing.Peer.Host, c.pairing.Peer.Port = p.Host, p.Port
+	c.pairingChangedLocked()
 	_ = c.saveLocked(c.pairing)
 }
 
-func (c *Client) save(p *Pairing) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.saveLocked(p)
+func (c *Client) pairingChangedLocked() {
+	for _, cancel := range c.streams {
+		cancel()
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (c *Client) saveLocked(p *Pairing) error {
@@ -172,6 +181,10 @@ var ErrNotPaired = errors.New("还没有配对电脑")
 func (c *Client) current() (Pairing, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.currentLocked()
+}
+
+func (c *Client) currentLocked() (Pairing, []byte, error) {
 	if c.pairing == nil {
 		return Pairing{}, nil, ErrNotPaired
 	}
@@ -294,23 +307,41 @@ func (c *Client) Run(ctx context.Context, onEvent func(Event), onStatus func(onl
 }
 
 func (c *Client) stream(ctx context.Context, onEvent func(Event), onStatus func(bool)) error {
-	p, key, err := c.current()
+	c.mu.Lock()
+	p, key, err := c.currentLocked()
 	if err != nil {
+		c.mu.Unlock()
 		return err
 	}
+	ctx, cancelStream := context.WithCancel(ctx)
+	c.streams[ctx] = cancelStream
+	c.mu.Unlock()
+	defer func() {
+		cancelStream()
+		c.mu.Lock()
+		delete(c.streams, ctx)
+		c.mu.Unlock()
+	}()
 	const path = "/companion/v1/events"
 	u := "ws://" + net.JoinHostPort(p.Peer.Host, strconv.Itoa(p.Peer.Port)) + path
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{HTTPHeader: http.Header{
-		"Authorization": {authHeader(key, p.DeviceID, http.MethodGet, path, nil, time.Now())},
-	}})
+	conn, _, err := websocket.Dial(dctx, u, &websocket.DialOptions{
+		HTTPClient: c.http,
+		HTTPHeader: http.Header{"Authorization": {authHeader(key, p.DeviceID, http.MethodGet, path, nil, time.Now())}},
+	})
 	cancel()
 	if err != nil {
 		return err
 	}
 	defer conn.CloseNow()
+	// Cancellation must also close the socket while a callback is running.
+	stopClose := context.AfterFunc(ctx, func() { conn.CloseNow() })
+	defer stopClose()
 	conn.SetReadLimit(4 << 20)
-	if c.setOnline(true) && onStatus != nil {
+	c.mu.Lock()
+	wentOnline := ctx.Err() == nil && c.setOnline(true)
+	c.mu.Unlock()
+	if wentOnline && onStatus != nil {
 		onStatus(true)
 	}
 	for {
@@ -319,7 +350,7 @@ func (c *Client) stream(ctx context.Context, onEvent func(Event), onStatus func(
 			return nil
 		}
 		var ev Event
-		if open(key, dirResponse, data, &ev) == nil && onEvent != nil {
+		if onEvent != nil && open(key, dirResponse, data, &ev) == nil && ctx.Err() == nil {
 			onEvent(ev)
 		}
 	}
