@@ -143,6 +143,29 @@ func TestUnpairClosesClientStream(t *testing.T) {
 	})
 }
 
+func TestUnpairRightAfterConnectEndsOffline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewServer(ServerConfig{}, Handlers{})
+		tv := testTV(t, httptest.NewTestServer(t, s.routes()).Client(), "A")
+		pairTV(t, tv, s, "desktop")
+		var shown []bool
+		go tv.Run(t.Context(), nil, func(online bool) {
+			if online && len(shown) == 0 {
+				// The TV unpairs and publishes offline before this stream's online lands.
+				if err := tv.Unpair(); err != nil {
+					t.Error(err)
+				}
+				shown = append(shown, false)
+			}
+			shown = append(shown, online)
+		})
+		synctest.Wait()
+		if len(shown) == 0 || shown[len(shown)-1] || tv.Online() {
+			t.Fatalf("statuses shown = %v, online = %v; want offline last", shown, tv.Online())
+		}
+	})
+}
+
 func TestClientReconnectsAfterPairAndRehost(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first := NewServer(ServerConfig{}, Handlers{})

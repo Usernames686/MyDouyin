@@ -285,8 +285,9 @@ func (c *Client) EngineURL() string {
 func (c *Client) Run(ctx context.Context, onEvent func(Event), onStatus func(online bool)) {
 	backoff := time.Second
 	for ctx.Err() == nil {
-		err := c.stream(ctx, onEvent, onStatus)
-		if c.setOnline(false) && onStatus != nil {
+		announced, err := c.stream(ctx, onEvent, onStatus)
+		c.setOnline(false)
+		if announced && onStatus != nil {
 			onStatus(false)
 		}
 		if errors.Is(err, ErrNotPaired) {
@@ -306,12 +307,14 @@ func (c *Client) Run(ctx context.Context, onEvent func(Event), onStatus func(onl
 	}
 }
 
-func (c *Client) stream(ctx context.Context, onEvent func(Event), onStatus func(bool)) error {
+// stream reports whether it announced being online, so Run announces the
+// end even when Unpair has already cleared the online flag.
+func (c *Client) stream(ctx context.Context, onEvent func(Event), onStatus func(bool)) (bool, error) {
 	c.mu.Lock()
 	p, key, err := c.currentLocked()
 	if err != nil {
 		c.mu.Unlock()
-		return err
+		return false, err
 	}
 	ctx, cancelStream := context.WithCancel(ctx)
 	c.streams[ctx] = cancelStream
@@ -331,7 +334,7 @@ func (c *Client) stream(ctx context.Context, onEvent func(Event), onStatus func(
 	})
 	cancel()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer conn.CloseNow()
 	// Cancellation must also close the socket while a callback is running.
@@ -347,7 +350,7 @@ func (c *Client) stream(ctx context.Context, onEvent func(Event), onStatus func(
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
-			return nil
+			return wentOnline, nil
 		}
 		var ev Event
 		if onEvent != nil && open(key, dirResponse, data, &ev) == nil && ctx.Err() == nil {
