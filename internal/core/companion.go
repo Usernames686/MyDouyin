@@ -27,6 +27,10 @@ type companionState struct {
 	mu       sync.Mutex
 	caps     []string
 	syncTime *time.Timer // a pending history sync
+
+	// syncMu runs one desktop sync at a time, export through import, so a
+	// sync that exported an older snapshot cannot land after a newer one.
+	syncMu sync.Mutex
 }
 
 // externalEngine is MyTV's hook for the desktop's TVBox T3 engine.
@@ -260,6 +264,8 @@ func (r syncResult) summary() string {
 // using them are rebuilt, and its proxy, TikTok region and blocked words
 // go into the TV's settings.
 func (c *Core) syncCompanion(ctx context.Context) (syncResult, error) {
+	c.comp.syncMu.Lock()
+	defer c.comp.syncMu.Unlock()
 	exp, err := c.comp.client.Export(ctx, companion.PartConfig, companion.PartSessions)
 	if err != nil {
 		return syncResult{}, err

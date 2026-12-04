@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -20,11 +21,19 @@ import (
 
 const version = "tvcore-1"
 
+const maxBody = 4 << 20
+
 type endpoint func(*http.Request) (any, error)
 
 // usingModes keeps the adapters a request uses alive until it finishes.
+// The body is read first, so a slow upload does not hold up an import.
 func (c *Core) usingModes(fn endpoint) endpoint {
 	return func(r *http.Request) (any, error) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+		if err != nil {
+			return nil, errBadRequest("请求没有传完：" + err.Error())
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		c.profileMu.RLock()
 		defer c.profileMu.RUnlock()
 		return fn(r)
@@ -123,7 +132,7 @@ func (c *Core) ws(serve func(context.Context, *websocket.Conn)) http.HandlerFunc
 }
 
 func decodeBody(r *http.Request, v any) error {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxBody)).Decode(v); err != nil {
 		return errBadRequest("请求格式不对：" + err.Error())
 	}
 	return nil
