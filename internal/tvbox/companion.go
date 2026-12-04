@@ -962,7 +962,7 @@ func (c *Client) downloadTo(ctx context.Context, src string, w io.Writer, onProg
 		return fmt.Errorf("tvbox: 下载地址无效：%w", err)
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
-	resp, err := (&http.Client{Transport: c.tr}).Do(req)
+	resp, err := (&http.Client{Transport: netproxy.WithReleaseMirror(c.tr)}).Do(req)
 	if err != nil {
 		return fmt.Errorf("tvbox: 下载 T3 引擎失败：%w", err)
 	}

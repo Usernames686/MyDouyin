@@ -176,11 +176,12 @@ func TestDanmakuSpriteCacheBounded(t *testing.T) {
 // sample stale atlas UVs.
 func TestDanmakuSpriteRecoveryRepaintAfterAtlasGrowth(t *testing.T) {
 	comments := []dy.Danmaku{
-		{At: 0, Text: "前方高能名场面来了"},
-		{At: 50 * time.Millisecond, Text: "哈哈哈哈太真实了"},
-		{At: 80 * time.Millisecond, Text: "哈哈哈哈太真实了"},
-		{At: 110 * time.Millisecond, Text: "哈哈哈哈太真实了"},
-		{At: 200 * time.Millisecond, Text: "45°投影 + 92%不透明度 123 ABC"},
+		{At: 0, Text: "前方高能名场面来了全场起立致敬"},
+		{At: 50 * time.Millisecond, Text: "哈哈哈哈太真实了简直演我日常状态"},
+		{At: 80 * time.Millisecond, Text: "摄影构图配色节奏剪辑全都在线"},
+		{At: 110 * time.Millisecond, Text: "看到最后泪目反转伏笔细节拉满"},
+		{At: 150 * time.Millisecond, Text: "片尾曲旋律响起瞬间鸡皮疙瘩起来了"},
+		{At: 200 * time.Millisecond, Text: "45°投影 + 92%不透明度 1234567890 ABCDEFG"},
 	}
 	for _, scale := range []float32{1, 2} {
 		t.Run(fmt.Sprintf("scale_%gx", scale), func(t *testing.T) {
@@ -197,7 +198,7 @@ func TestDanmakuSpriteRecoveryRepaintAfterAtlasGrowth(t *testing.T) {
 						return flyDanmakuArea(a, &s.dm, s.danmaku, sameDanmaku, 3500*time.Millisecond, w, h, pt)
 					})
 				})
-			}, 760, 180)
+			}, 760, 320)
 			if scale != 1 {
 				tt.SetScale(scale)
 				show = true

@@ -55,6 +55,7 @@ func TestHubShot(t *testing.T) {
 		{Source: hub.Douyin, ID: "srv1", Title: "账号里更早看过的一条抖音", Author: "旅行日记", Cover: "tall:#457b9d", Duration: 61 * time.Second},
 		{Source: hub.YouTube, ID: "srv2", Title: "Lo-fi beats to study to", Author: "Lofi Girl", Cover: "wide:#6d597a", Live: true},
 	})
+	a.hubUI.itemsRev++
 	for _, h := range []*images{a.hubImages(hub.Hongguo), a.hubImages(hub.Bili), a.hubImages(hub.YouTube)} {
 		*h = *newImages(fakeCover, func(fn func()) { pics <- fn })
 	}

@@ -962,6 +962,7 @@ func (a *app) biliStopPlayer() {
 		bp.relatedGen++
 		a.bili.player = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	if a.theater || a.fullScreen() {
@@ -979,7 +980,7 @@ func (a *app) biliTogglePlay() {
 	}
 	if bp.finished {
 		bp.finished = false
-		bp.jump(0)
+		a.biliSeek(bp, 0)
 		bp.paused = false
 		bp.playMedia(a.loudness(), a.muted)
 		return
@@ -1598,6 +1599,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			top, height := biliPictureBand(bp.pl.vp, bounds)
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "bili-danmaku-layer", !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+					if bp.seeking && bp.isSeeking() {
+						return nil, seekPollEvery
+					}
 					if overBar || bp.hud.overlayHovered {
 						pt = dmPointer{}
 					}
@@ -1887,6 +1891,7 @@ func (a *app) biliProgress(c *ui.Context, bp *biliPlayer, at, dur time.Duration)
 	if bp.dragging {
 		pointer = bp.dragAt
 	}
+	accent := pal.accent
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		f := f
 		if bp.pl.vp != nil && !bp.dragging && dur > 0 {
@@ -1905,7 +1910,7 @@ func (a *app) biliProgress(c *ui.Context, bp *biliPlayer, at, dur time.Duration)
 		if hot && !bp.dragging && pointer > f {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * pointer, H: h}, ui.RGBA(255, 255, 255, 0.5), h/2)
 		}
-		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, pal.accent, h/2)
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, accent, h/2)
 		if dur > 0 && len(bp.chapters) > 0 {
 			for _, ch := range bp.chapters {
 				if ch.From <= 0 || ch.From >= dur {
@@ -2028,12 +2033,13 @@ func (a *app) biliVolumeButton(c *ui.Context, bp *biliPlayer) {
 		if sl.Changed() {
 			a.setVolume(v, false)
 		}
+		accent := pal.accent
 		sl.Draw(func(p *ui.Painter, r ui.Rect) {
 			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
 			x := r.X + (r.W-track)/2
 			y := foot - (foot-top)*float32(v)
 			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, pal.accent, track/2)
+			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
 			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
 		m := iconButton(c.Key("bili-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)

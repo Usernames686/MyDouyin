@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -111,6 +112,34 @@ func TestAPIRequiresTheTokenAndAnswersTheEnvelope(t *testing.T) {
 	}
 	if st := call(t, c, "GET", "/api/v1/modes/nope/feed", nil, &env); st != 404 || env.Error.Code != "not_found" {
 		t.Fatalf("unknown mode: %d %+v", st, env.Error)
+	}
+}
+
+// After a restart only the mode opened is built; a saved login of another
+// mode still shows in the mode list and the accounts (#8).
+func TestSavedLoginShowsBeforeModeIsOpened(t *testing.T) {
+	c := startCore(t, Config{})
+	path := filepath.Join(filepath.Dir(c.env.profileDir), "Douyin", "cookies.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`[{"name":"sessionid","value":"fixture"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ms struct{ Modes []ModeInfo }
+	call(t, c, "GET", "/api/v1/modes", nil, &ms)
+	for _, m := range ms.Modes {
+		if m.SignedIn != (m.ID == ModeDouyin) {
+			t.Fatalf("%s signedIn = %v", m.ID, m.SignedIn)
+		}
+	}
+	var auth struct{ Modes map[Mode]AuthState }
+	call(t, c, "GET", "/api/v1/auth/status", nil, &auth)
+	if !auth.Modes[ModeDouyin].SignedIn || auth.Modes[ModeBili].SignedIn {
+		t.Fatalf("auth = %+v", auth.Modes)
+	}
+	if c.modes[ModeBili].loaded() != nil {
+		t.Fatal("listing logins built a mode never signed in")
 	}
 }
 
@@ -267,7 +296,7 @@ func TestProgressGoesToHistoryAndDeleteHidesIt(t *testing.T) {
 
 // TestCompanionPairSyncAndHandoff pairs the core with a real desktop
 // companion server: the pairing brings the desktop's sessions, settings and
-// history over, and a handoff reaches the TV's event stream.
+// history over, and the TV plays the episode named by the desktop's handoff.
 func TestCompanionPairSyncAndHandoff(t *testing.T) {
 	desk, _ := hub.OpenLog("")
 	desk.Record(hub.Item{Source: hub.Bili, ID: "BV9", Title: "桌面看的", Progress: 90 * time.Second, WatchedAt: time.Now().Add(-time.Minute)})
@@ -316,13 +345,36 @@ func TestCompanionPairSyncAndHandoff(t *testing.T) {
 	for srv.Online() == 0 && time.Now().Before(deadline) {
 		time.Sleep(50 * time.Millisecond)
 	}
-	if srv.Handoff(companion.Handoff{Item: hub.Item{Source: hub.Bili, ID: "BV9", Title: "桌面看的"}, PositionSec: 90}) != 1 {
-		t.Fatal("the TV's event stream is not up")
-	}
-	p := readEvent(t, events, EvHandoff)
-	card := p["card"].(map[string]any)
-	if card["id"] != "BV9" || card["source"] != "bili" || p["positionSec"].(float64) != 90 {
-		t.Fatalf("handoff = %v", p)
+	for _, tc := range []struct {
+		name                 string
+		count, number, index int
+	}{
+		{"movie", 1, 1, 0},
+		{"series first", 3, 1, 0},
+		{"series last", 3, 3, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fakeTVBox(t, tc.count)
+			api := apiClient{t: t, base: c.Info().APIBaseURL, tok: c.Info().Token}
+			api.do("POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: source.URL + "/config.json"}, nil)
+
+			it := hub.Item{Source: hub.TVBox, ID: "cms::42", Episode: tc.number, Progress: 42 * time.Second}
+			if srv.Handoff(companion.Handoff{Item: it, Episode: tc.index, PositionSec: 42}) != 1 {
+				t.Fatal("the TV's event stream is not up")
+			}
+			p := readEvent(t, events, EvHandoff)
+			card := p["card"].(map[string]any)
+			if card["id"] != it.ID || card["source"] != string(it.Source) || card["episode"] != float64(tc.number) ||
+				p["episode"] != float64(tc.index) || p["positionSec"] != float64(42) {
+				t.Fatalf("handoff = %v", p)
+			}
+			req := PlayRequest{Source: Mode(card["source"].(string)), ID: card["id"].(string), EpisodeIndex: int(p["episode"].(float64))}
+			var session PlaySession
+			api.do("POST", "/api/v1/play", req, &session)
+			if len(session.Episodes) != tc.count || session.CurrentEpisodeIndex != tc.index || !strings.HasPrefix(session.Subtitle, fmt.Sprintf("第%d集", tc.number)) {
+				t.Fatalf("played %q at index %d of %d episodes", session.Subtitle, session.CurrentEpisodeIndex, len(session.Episodes))
+			}
+		})
 	}
 	var st map[string]any
 	call(t, c, "GET", "/api/v1/companion/status", nil, &st)

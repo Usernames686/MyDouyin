@@ -1,8 +1,11 @@
 package dev.margbug.mydouyin.tv.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -36,26 +39,34 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.ChannelKind
+import dev.margbug.mydouyin.tv.core.LiveGroup
+import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.SourceEntry
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 
 /** Subscriptions, disks and live sources. Adding happens on the phone; the TV switches and prunes. */
 @Composable
 fun SourcesPane(vm: AppViewModel) {
+    val isTv = LocalIsTv.current
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("片源管理", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
             Spacer(Modifier.width(16.dp))
-            KeyHint("OK", "启用")
-            Spacer(Modifier.width(12.dp))
-            KeyHint("长按 OK", "删除")
+            if (isTv) {
+                KeyHint("OK", "启用")
+                Spacer(Modifier.width(12.dp))
+                KeyHint("长按 OK", "删除")
+            } else Text("长按删除", style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
         }
         when (val s = vm.sources) {
             Load.Loading -> StatusMessage("加载中…")
             is Load.Failed -> ErrorPane(vm, s.error, retry = vm::refreshSources)
             is Load.Ready -> LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp)) {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = if (isTv) Modifier else Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         PillButton("用手机添加订阅 / 网盘 / 直播", vm::openPhoneRemote, selected = true, leading = "📱")
                         PillButton("从电脑同步", { vm.showPage(Page.COMPANION) })
                     }
@@ -134,7 +145,8 @@ fun DiskPane(vm: AppViewModel) {
     }
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Text("${d.sourceName} ${d.path.last()}", style = MaterialTheme.typography.titleLarge, color = TvColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        KeyHint("返回", if (d.path.size > 1) "上一级" else "网盘列表")
+        val upLabel = if (d.path.size > 1) "上一级" else "网盘列表"
+        if (LocalIsTv.current) KeyHint("返回", upLabel) else PillButton(upLabel, { vm.diskUp() }, leading = "‹")
         when (val e = d.entries) {
             Load.Loading -> StatusMessage("加载中…")
             is Load.Failed -> ErrorPane(vm, e.error) { vm.openDisk(d.sourceId, d.sourceName) }
@@ -191,33 +203,54 @@ fun LivePane(vm: AppViewModel) {
                 return
             }
             var selected by rememberSaveable { mutableIntStateOf(0) }
-            val group = groups.getOrNull(selected) ?: groups.first()
+            val groupIndex = if (selected in groups.indices) selected else 0
+            if (!LocalIsTv.current) {
+                Column(Modifier.fillMaxSize().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        itemsIndexed(groups, key = { i, it -> "${it.name}#$i" }) { i, group ->
+                            PillButton("${group.name} ${group.channels.size}", { selected = i }, selected = i == groupIndex)
+                        }
+                    }
+                    LiveChannelGrid(vm, groups, groupIndex, Modifier.fillMaxSize())
+                }
+                return
+            }
             Row(Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 LazyColumn(Modifier.width(170.dp).fillMaxHeight().focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
                     itemsIndexed(groups, key = { i, it -> "${it.name}#$i" }) { i, grp ->
                         PillButton("${grp.name} ${grp.channels.size}", { selected = i }, Modifier.fillMaxWidth(), selected = i == selected, onFocus = { if (it) selected = i })
                     }
                 }
-                CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
-                    LazyVerticalGrid(
-                        GridCells.Fixed(3),
-                        Modifier.weight(1f).fillMaxHeight().focusRestorer(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 120.dp),
+                LiveChannelGrid(vm, groups, groupIndex, Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LiveChannelGrid(vm: AppViewModel, groups: List<LiveGroup>, group: Int, modifier: Modifier) {
+    val isTv = LocalIsTv.current
+    BoxWithConstraints(modifier) {
+        val columns = if (isTv) 3 else tabletColumns(maxWidth - 8.dp, 164.dp, 12.dp)
+        CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
+            LazyVerticalGrid(
+                GridCells.Fixed(columns),
+                Modifier.fillMaxSize().focusRestorer(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 4.dp, bottom = if (isTv) 120.dp else 20.dp),
+            ) {
+                itemsIndexed(groups[group].channels, key = { i, channel -> "${channel.id}#$i" }) { i, channel ->
+                    TvSurface(
+                        onClick = { vm.playTvboxLive(groups, group, i) },
+                        modifier = Modifier.fillMaxWidth().height(64.dp),
+                        shape = RoundedCornerShape(12.dp),
                     ) {
-                        itemsIndexed(group.channels, key = { i, ch -> "${ch.id}#$i" }) { i, ch ->
-                            TvSurface(
-                                onClick = { vm.playTvboxLive(groups, groups.indexOf(group), i) },
-                                modifier = Modifier.fillMaxWidth().height(64.dp),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (ch.logo.isNotEmpty()) Cover(vm.client?.imageUrl(ch.logo, dev.margbug.mydouyin.tv.core.Mode.TVBOX) ?: ch.logo, Modifier.size(width = 56.dp, height = 36.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(ch.name, style = MaterialTheme.typography.titleSmall, color = TvColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
+                        Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (channel.logo.isNotEmpty()) Cover(vm.client?.imageUrl(channel.logo, Mode.TVBOX) ?: channel.logo, Modifier.size(width = 56.dp, height = 36.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                            Spacer(Modifier.width(10.dp))
+                            Text(channel.name, style = MaterialTheme.typography.titleSmall, color = TvColors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

@@ -42,9 +42,6 @@ func rrWideCols(winW, inset float32) int {
 // native watch page.
 func (a *app) rrView(c *ui.Context) {
 	r := a.ensureRR()
-	if r.img != nil {
-		defer r.img.sweep()
-	}
 	a.rrEnsureActiveLoaded()
 
 	_, winH := c.Size()
@@ -472,48 +469,68 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 	shelves := feed.shelves()
 	cols := rrPosterCols(winW, inset)
 
-	// Trigger next page when scrolled near bottom.
-	if feed.scroll.MaxY > 0 && feed.scroll.Y >= feed.scroll.MaxY-360 && feed.hasMore && !feed.loading && feed.err == "" {
-		a.rrLoadHome(ch, false)
-	}
-
-	ui.Scroll(c.Key("rr-home-scroll:"+feedKey)).Grow(1).TrackScroll(&feed.scroll).
-		Padding(14, inset+barGutter, 32, inset).Gap(26).Children(func() {
-		// Hero banner showcase strip
-		if len(feed.banners) > 0 {
-			a.rrBannerStrip(c, r, feedKey, feed.banners)
+	type shelfRow struct{ section, start int } // start < 0 is the heading
+	rows := make([]shelfRow, 0, len(shelves)*2)
+	for si, sec := range shelves {
+		if len(sec.Items) == 0 {
+			continue
 		}
-
-		// Curated shelves, then 猜你喜欢
-		for si, sec := range shelves {
-			if len(sec.Items) == 0 {
-				continue
+		if sec.Name != "" {
+			rows = append(rows, shelfRow{si, -1})
+		}
+		for start := 0; start < len(sec.Items); start += cols {
+			rows = append(rows, shelfRow{si, start})
+		}
+	}
+	head := onOff(len(feed.banners) > 0, 1, 0)
+	end := head + len(rows)
+	feed.list.KeepOffset = true
+	feed.list.Key = func(row int) any {
+		switch {
+		case row < head:
+			return "banners"
+		case row == end:
+			return "foot"
+		default:
+			return rows[row-head]
+		}
+	}
+	feed.list.NearEnd = 2
+	feed.list.EndReached = func(last int) {
+		if end > 0 && feed.hasMore && !feed.loading && feed.err == "" {
+			a.rrLoadHome(ch, false)
+		}
+	}
+	ui.List(c.Key("rr-home-scroll:"+feedKey), &feed.list, end+1, func(row int) {
+		if row < head {
+			ui.Column(c).Padding(14, inset+barGutter, 14, inset).Children(func() {
+				a.rrBannerStrip(c, r, feedKey, feed.banners)
+			})
+			return
+		}
+		if row < end {
+			line := rows[row-head]
+			sec := shelves[line.section]
+			if line.start < 0 {
+				ui.Row(c).Padding(12, inset+barGutter, 14, inset).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(3.5).Height(16).Radius(2).Background(pal.accent)
+					ui.Text(c, sec.Name).FontSize(16.5).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				})
+				return
 			}
-			ui.Column(c.Key(fmt.Sprintf("rr-sec:%s:%d:%s", feedKey, si, sec.ID))).FillWidth().Gap(14).Children(func() {
-				if sec.Name != "" {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Box(c).Width(3.5).Height(16).Radius(2).Background(pal.accent)
-						ui.Text(c, sec.Name).FontSize(16.5).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					})
-				}
-				nRows := (len(sec.Items) + cols - 1) / cols
-				for row := range nRows {
-					start := row * cols
-					ui.Row(c.Key(fmt.Sprintf("rr-sec-row:%d:%d", si, row))).FillWidth().Gap(rrPosterGap).AlignItems(ui.Start).Children(func() {
-						for j := range cols {
-							idx := start + j
-							if idx < len(sec.Items) {
-								d := sec.Items[idx]
-								a.rrDramaCard(c.Key(fmt.Sprintf("sec:%d:%d:%s", si, idx, d.ID)), r, d, nil).Grow(1).Basis(0).MinWidth(0)
-							} else {
-								ui.Box(c).Grow(1).Basis(0).MinWidth(0)
-							}
-						}
-					})
+			ui.Row(c).Padding(0, inset+barGutter, 14, inset).Gap(rrPosterGap).AlignItems(ui.Start).Children(func() {
+				for j := range cols {
+					idx := line.start + j
+					if idx < len(sec.Items) {
+						d := sec.Items[idx]
+						a.rrDramaCard(c.Key(idx), r, d, nil).Grow(1).Basis(0).MinWidth(0)
+					} else {
+						ui.Box(c).Grow(1).Basis(0).MinWidth(0)
+					}
 				}
 			})
+			return
 		}
-
 		// Feed footer: error / loading / load more / empty
 		ui.Column(c.Key("rr-home-foot:"+feedKey)).FillWidth().Padding(8, 0, 16, 0).AlignItems(ui.Center).Gap(10).Children(func() {
 			if feed.err != "" {
@@ -535,7 +552,7 @@ func (a *app) rrHomeView(c *ui.Context, r *rrApp) {
 				ui.Text(c, "已展示全部推荐内容").FontSize(12.5).TextColor(pal.faint)
 			}
 		})
-	})
+	}).Grow(1)
 }
 
 func (a *app) rrBannerStrip(c *ui.Context, r *rrApp, feedKey string, banners []rr.Banner) {

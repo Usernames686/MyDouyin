@@ -15,9 +15,6 @@ import (
 // bar, responsive 16:9 video feeds, channel pages, and native 16:9 watch page.
 func (a *app) ytView(c *ui.Context) {
 	y := a.ensureYT()
-	if y.img != nil {
-		defer y.img.sweep()
-	}
 	a.ytEnsureActiveLoaded()
 
 	_, winH := c.Size()

@@ -305,6 +305,12 @@ type ytPlayer struct {
 	dragging bool
 	dragAt   float32
 
+	// adWait is how long YouTube holds the video back for the declined
+	// pre-roll ad, which the loading cover counts down from the frame
+	// adWaitFrom it first shows (#129).
+	adWait     time.Duration
+	adWaitFrom time.Time
+
 	hud          hgStageHUD
 	qualityOpen  bool
 	speedOpen    bool
@@ -313,6 +319,7 @@ type ytPlayer struct {
 
 	drawerOpen  bool
 	drawerInit  bool
+	drawerFor   bool // a.theater when drawerOpen was last set to its default
 	drawerTab   int
 	descOpen    bool
 	belowScroll ui.ScrollState
@@ -374,6 +381,20 @@ func (yp *ytPlayer) duration() time.Duration {
 	return 0
 }
 
+func (yp *ytPlayer) resolveLivePos(pos time.Duration, liveSeeking bool) time.Duration {
+	if yp.seeking {
+		if !liveSeeking {
+			yp.seeking = false
+		} else {
+			return yp.seekTo
+		}
+	}
+	if pos > 0 {
+		return pos
+	}
+	return yp.resume
+}
+
 func (yp *ytPlayer) at() time.Duration {
 	if yp == nil {
 		return 0
@@ -383,17 +404,7 @@ func (yp *ytPlayer) at() time.Duration {
 			if sp, ok := yp.pl.vp.(*streamPlayer); ok {
 				sp.update()
 			}
-			pos := yp.pl.live.Position()
-			if yp.seeking {
-				if !yp.pl.live.Seeking() && (pos-yp.seekTo).Abs() < 2*time.Second {
-					yp.seeking = false
-				} else {
-					return yp.seekTo
-				}
-			}
-			if pos > 0 {
-				return pos
-			}
+			return yp.resolveLivePos(yp.pl.live.Position(), yp.pl.live.Seeking())
 		} else if cp, ok := yp.pl.vp.(hgClockPlayer); ok {
 			if pos := cp.Position(); pos > 0 {
 				return pos
@@ -634,9 +645,13 @@ func (a *app) ytOpenVideoAt(v yt.Video, resume time.Duration) {
 	}
 	a.ytStopPlayer()
 
+	if a.ytTheater && !a.theater && !a.fullScreen() {
+		a.theater = true
+	}
 	yp := &ytPlayer{
 		video:        v,
 		detail:       yt.VideoDetail{Video: v},
+		wantHeight:   a.ytQuality,
 		drawerTab:    ytDrawerTabRelated,
 		activeSubIdx: -1,
 		subBilingual: true,
@@ -678,6 +693,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 	ctx, cancel := context.WithCancel(context.Background())
 	yp.cancel = cancel
 	yp.loading = true
+	yp.adWait, yp.adWaitFrom = 0, time.Time{}
 	yp.status = "正在获取视频信息…"
 	var retrySession *yt.WatchSession
 	if rejectedItag != 0 {
@@ -856,12 +872,11 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 					signed = time.Since(start) - watched
 					if err == nil {
 						sabrSrc := a.ytSABRSource(svc, ws, vFmt, aFmt, solvedURL, poToken, prepFn, func(wait time.Duration) {
-							secs := max(1, int(math.Ceil(wait.Seconds())))
 							a.post(func() {
 								if a.yt != y || y.player != yp || yp.loadGen != gen {
 									return
 								}
-								yp.status = fmt.Sprintf("YouTube 前贴片等待（约 %d 秒）…", secs)
+								yp.adWait, yp.adWaitFrom = wait, time.Time{}
 							})
 						})
 						opts := media.StreamOptions{
@@ -889,6 +904,7 @@ func (a *app) ytLoadPlayback(yp *ytPlayer, resume time.Duration, rejectedItag in
 				return
 			}
 			yp.loading = false
+			yp.adWait, yp.adWaitFrom = 0, time.Time{}
 			yp.cancel = nil
 			cancel()
 			if err != nil {
@@ -1365,9 +1381,10 @@ func (a *app) ytPlayerView(c *ui.Context, y *ytApp, p *ytPage) {
 		return
 	}
 	winW, winH := c.Size()
-	if !yp.drawerInit {
-		yp.drawerOpen = winW >= biliDrawerDefaultMinW
-		yp.drawerInit = true
+	if !yp.drawerInit || yp.drawerFor != a.theater {
+		// 剧场 gives the video the whole width: the side panel waits for 展开栏 (#130).
+		yp.drawerOpen = !a.theater && winW >= biliDrawerDefaultMinW
+		yp.drawerInit, yp.drawerFor = true, a.theater
 	}
 
 	if a.theater {
@@ -1410,6 +1427,9 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 				return true
 			case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
 				a.ytTogglePlay()
+				if ev.Clicks == 2 { // the first click's pause undone, as YouTube's own double click
+					a.toggleTheater()
+				}
 				return true
 			}
 			return false
@@ -1495,7 +1515,22 @@ func (a *app) ytStage(c *ui.Context, y *ytApp, yp *ytPlayer) {
 		if yp.loading {
 			ui.Column(c.Key("yt-loading")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(8).
 				Background(ui.RGBA(0, 0, 0, 0.45)).ZIndex(14).Children(func() {
-				ui.Text(c, ytFirstNonEmpty(yp.status, "正在载入…")).FontSize(13.5).FontWeight(500).TextColor(white)
+				if yp.adWait > 0 && yp.adWaitFrom.IsZero() {
+					yp.adWaitFrom = now
+				}
+				left := yp.adWait - now.Sub(yp.adWaitFrom)
+				if yp.adWait <= 0 || left <= 0 {
+					ui.Text(c, ytFirstNonEmpty(yp.status, "正在载入…")).FontSize(13.5).FontWeight(500).TextColor(white)
+					return
+				}
+				secs := int(math.Ceil(left.Seconds()))
+				c.After(left - time.Duration(secs-1)*time.Second) // the next whole second
+				ui.Text(c, fmt.Sprintf("前贴片广告已跳过，YouTube 要求再等 %d 秒才给正片", secs)).FontSize(13.5).FontWeight(500).TextColor(white)
+				const trackW = float32(220)
+				done := float32(yp.adWait-left) / float32(yp.adWait)
+				ui.Box(c.Key("yt-ad-wait")).Width(trackW).Height(4).Radius(2).Clip().Background(ui.RGBA(255, 255, 255, 0.22)).Children(func() {
+					ui.Box(c).Width(trackW * min(1, max(0, done))).Height(4).Radius(2).Background(pal.accent)
+				})
 			})
 		} else if yp.errMsg != "" {
 			ui.Column(c.Key("yt-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(12).PaddingX(24).
@@ -1662,6 +1697,9 @@ func (a *app) ytControlsBar(c *ui.Context, yp *ytPlayer, at, dur time.Duration, 
 			if ytHudPill(c, "yt-theater-btn", onOff(a.theater, "退出剧场", "剧场"), a.theater) {
 				a.toggleTheater()
 			}
+			if a.theater && ytHudPill(c, "yt-drawer-btn", onOff(yp.drawerOpen, "收起栏", "展开栏"), yp.drawerOpen) {
+				yp.drawerOpen = !yp.drawerOpen
+			}
 			if iconButton(c.Key("yt-fs-btn"), onOff(a.fullScreen(), iconShrink, iconExpand), 16, white, "全屏").Clicked() {
 				a.toggleFullScreen()
 			}
@@ -1718,11 +1756,12 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 				})
 				if btn.Clicked() {
 					yp.qualityOpen = false
-					if yp.wantHeight != h {
-						yp.wantHeight = h
-						a.ytLoadWatchAndPlay(yp, yp.at())
-					}
+					a.ytSetQuality(h)
 				}
+			}
+			if yp.wantHeight > 0 && yp.curHeight > 0 && !slices.Contains(yp.heights, yp.wantHeight) {
+				ui.Text(c, "本片没有 "+yt.QualityLabel(yp.wantHeight, 0)+"，已回退到 "+yt.QualityLabel(yp.curHeight, 0)).
+					FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.6)).Padding(4, 10, 4, 10)
 			}
 			addOpt(0, "自动")
 			for _, h := range yp.heights {
@@ -1837,12 +1876,13 @@ func (a *app) ytStagePopovers(c *ui.Context, yp *ytPlayer) bool {
 			if sl.Changed() {
 				a.setVolume(vol, vol <= 0.001)
 			}
+			accent := pal.accent
 			sl.Draw(func(p *ui.Painter, r ui.Rect) {
 				left, right := r.X+knob/2, r.X+r.W-knob/2
 				y := r.Y + (r.H-track)/2
 				x := left + (right-left)*float32(vol)
 				p.Fill(ui.Rect{X: left - track/2, Y: y, W: right - left + track, H: track}, ui.RGBA(255, 255, 255, 0.22), track/2)
-				p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, pal.accent, track/2)
+				p.Fill(ui.Rect{X: left - track/2, Y: y, W: x - left + track/2, H: track}, accent, track/2)
 				p.Fill(ui.Rect{X: x - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, white, knob/2)
 			})
 		})
@@ -2216,6 +2256,22 @@ func formatClock(d time.Duration) string {
 // decodes AV1 in hardware: M3 and later Macs, and Windows with the AV1 Video
 // Extension and a GPU that decodes it, through the muxed fMP4 bridge.
 func ytSupportsAV1Hardware() bool { return media.SABRSupportsAV1() }
+
+// ytQualities are the heights 固定画质 offers, 自动 first, as the quality
+// menu names them.
+var ytQualities = []int{0, 2160, 1440, 1080, 720, 480, 360, 240, 144}
+
+// ytSetQuality makes h the height every video starts at, the one playing
+// switching to it now (#128).
+func (a *app) ytSetQuality(h int) {
+	a.ytQuality = h
+	if a.yt == nil || a.yt.player == nil || a.yt.player.wantHeight == h {
+		return
+	}
+	yp := a.yt.player
+	yp.wantHeight = h
+	a.ytLoadWatchAndPlay(yp, yp.at())
+}
 
 // ytPickAV1 is whether a video picks among AV1 formats too: on Windows only
 // for 2K and 4K, which need it, so that 自动 and 1080p and below stay on the

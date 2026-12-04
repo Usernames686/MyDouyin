@@ -81,6 +81,7 @@ func TestLogRedactsAndRotates(t *testing.T) {
 // An error on screen frame after frame is logged once; after it clears,
 // the same failure again is logged again.
 func TestLogShownOnce(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	log.SetOutput(&buf)
 	defer log.SetOutput(os.Stderr)

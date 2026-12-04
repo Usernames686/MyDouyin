@@ -180,6 +180,7 @@ object RemoteMachine {
 
     private fun shortFeed(state: RemoteState.ShortFeed, input: KeyInput): Transition {
         val key = input.key
+        if (key == RemoteKey.MENU && input.repeat > 0) return Transition(state)
         return when (state.phase) {
             ShortPhase.FEED_PLAYING -> when {
                 key == RemoteKey.RIGHT && input.phase == KeyPhase.DOWN ->

@@ -42,6 +42,7 @@ func (a *app) recordItem(it hub.Item) {
 	}
 	a.hub.Record(it)
 	a.hubRev++
+	a.hubLast = it
 }
 
 // currentHubSource is the hub source the active mode stands for.
@@ -192,6 +193,9 @@ type hubUIState struct {
 	unfinished bool       // true shows only items with resumable progress
 
 	items     []hub.Item // the merged timeline
+	itemsRev  uint64
+	counts    hubFilterCounts
+	timeline  hubTimelineCache
 	list      ui.ListState
 	loading   bool
 	gen       int
@@ -257,6 +261,7 @@ func (a *app) forgetHubItem(it hub.Item) {
 	}
 	a.hubRev++
 	a.hubUI.items = a.hub.Visible(a.hubUI.items)
+	a.hubUI.itemsRev++
 	if a.hubUI.loading { // a load under way read the history before the delete
 		a.refreshHubHistory()
 	}
@@ -280,6 +285,7 @@ func (a *app) refreshHubHistory() {
 				return
 			}
 			a.hubUI.items, a.hubUI.loading = items, false
+			a.hubUI.itemsRev++
 			a.hubUI.loaded, a.hubUI.loadedRev = time.Now(), rev
 		})
 	}()
@@ -402,6 +408,24 @@ func (a *app) hubImages(src hub.Source) *images {
 		}
 	}
 	return a.img
+}
+
+// Sweep shared mode caches once, after the overlay and the underlying mode.
+func (a *app) sweepModeImages(hubWasOpen bool) {
+	active := a.currentHubSource()
+	if !hubWasOpen && !a.hubUI.open {
+		if im := a.hubImages(active); im != a.img {
+			im.sweep()
+		}
+		return
+	}
+	seen := map[*images]bool{a.img: true}
+	for _, src := range hub.Sources() {
+		if im := a.hubImages(src); im != nil && !seen[im] {
+			im.sweep()
+			seen[im] = true
+		}
+	}
 }
 
 func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
@@ -567,27 +591,39 @@ func (a *app) hubClearControl(c *ui.Context) {
 		u.clearAsk = false
 		a.hub.Clear(u.filter)
 		u.items = a.hub.Visible(u.items)
+		u.itemsRev++
 		if u.loading { // a load under way read the history before the clear
 			a.refreshHubHistory()
 		}
 	}
 }
 
+type hubFilterCounts struct {
+	rev             uint64
+	all, unfinished map[hub.Source]int
+}
+
 // hubFilters is the source row: 全部 and one per mode, with how many each has,
 // plus the 继续观看 toggle chip that narrows to unfinished items.
 func (a *app) hubFilters(c *ui.Context) {
-	counts := map[hub.Source]int{}
-	allN, unfinishedN := 0, 0
-	for _, it := range a.hubUI.items {
-		if it.Unfinished() && (a.hubUI.filter == "" || it.Source == a.hubUI.filter) {
-			unfinishedN++
+	u := &a.hubUI
+	if u.counts.all == nil || u.counts.rev != u.itemsRev {
+		u.counts = hubFilterCounts{rev: u.itemsRev, all: map[hub.Source]int{}, unfinished: map[hub.Source]int{}}
+		for _, it := range u.items {
+			u.counts.all[""]++
+			if it.Source != "" {
+				u.counts.all[it.Source]++
+			}
+			if it.Unfinished() {
+				u.counts.unfinished[""]++
+				if it.Source != "" {
+					u.counts.unfinished[it.Source]++
+				}
+			}
 		}
-		if a.hubUI.unfinished && !it.Unfinished() {
-			continue
-		}
-		allN++
-		counts[it.Source]++
 	}
+	counts := onOff(u.unfinished, u.counts.unfinished, u.counts.all)
+	allN, unfinishedN := counts[""], u.counts.unfinished[u.filter]
 	ui.Row(c.Key("hub-filters")).Height(40).Padding(0, 16, 4, 20).Gap(6).AlignItems(ui.Center).Children(func() {
 		chip := func(key, label string, on bool, n int, act func()) {
 			b := ui.ButtonBase(c.Key("hub-filter:" + key)).Height(28).PaddingX(12).Radius(14).Center().
@@ -725,13 +761,32 @@ func hubWhen(t, now time.Time) string {
 	return fmt.Sprintf("%d年%d月%d日", t.Year(), t.Month(), t.Day())
 }
 
+type hubTimelineKey struct {
+	rev        uint64
+	filter     hub.Source
+	unfinished bool
+	cols       int
+	day        time.Time
+}
+
+type hubTimelineCache struct {
+	key   hubTimelineKey
+	lines []hubLine
+}
+
 func (a *app) hubHistoryBody(c *ui.Context, panelW float32, cols int) {
 	if a.hubUI.loading && len(a.hubUI.items) == 0 {
 		ui.Text(c, "正在读取各模式的观看历史…").FontSize(13).TextColor(pal.faint).Padding(12, 22)
 		return
 	}
 	now := time.Now()
-	lines := hubTimeline(a.hubUI.items, a.hubUI.filter, a.hubUI.unfinished, now, cols)
+	u := &a.hubUI
+	y, m, d := now.Date()
+	key := hubTimelineKey{u.itemsRev, u.filter, u.unfinished, cols, time.Date(y, m, d, 0, 0, 0, 0, now.Location())}
+	if u.timeline.key != key {
+		u.timeline = hubTimelineCache{key: key, lines: hubTimeline(u.items, u.filter, u.unfinished, now, cols)}
+	}
+	lines := u.timeline.lines
 	colW := hubColW(panelW, cols)
 	when := func(it hub.Item) string { return hubWhen(it.WatchedAt, now) }
 	if len(lines) == 0 {

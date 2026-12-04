@@ -67,7 +67,7 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	if bytes.Equal(b, c.savedCookies) && c.login.Load() != nil {
 		return nil
 	}
-	file, err := cookieFile()
+	file, err := c.cookieFilePath()
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
 	c.savedCookies = nil
 	c.cookieSaveMu.Unlock()
-	for _, f := range []func() (string, error){cookieFile, guardFile} {
+	for _, f := range []func() (string, error){c.cookieFilePath, c.guardFilePath} {
 		if p, err := f(); err == nil {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -366,7 +366,7 @@ return { ticket: sd.ticket, ts_sign: sd.ts_sign, private_key: cd.ec_privateKey, 
 	if err := json.Unmarshal(b, &g); err != nil || g.Ticket == "" || g.PrivateKey == "" || g.ServerCert == "" {
 		return errors.New("抖音页面里没有签名素材，可能没登录")
 	}
-	file, err := guardFile()
+	file, err := c.guardFilePath()
 	if err != nil {
 		return err
 	}

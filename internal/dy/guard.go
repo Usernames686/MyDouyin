@@ -46,9 +46,15 @@ func guardFile() (string, error) {
 	return filepath.Join(filepath.Dir(f), "guard.json"), nil
 }
 
-// guardHeaders signs a request to path, at now, as the page would.
-func guardHeaders(path string, now time.Time) (http.Header, error) {
-	file, err := guardFile()
+func (c *Client) guardFilePath() (string, error) {
+	if c.configDir != "" {
+		return filepath.Join(c.configDir, "guard.json"), nil
+	}
+	return guardFile()
+}
+
+func (c *Client) guardHeaders(path string, now time.Time) (http.Header, error) {
+	file, err := c.guardFilePath()
 	if err != nil {
 		return nil, err
 	}

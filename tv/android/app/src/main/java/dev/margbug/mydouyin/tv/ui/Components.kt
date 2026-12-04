@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,8 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
+
+val LocalIsTv = staticCompositionLocalOf { true }
 
 /** Coil loader bound to the running core; null until the core is up. */
 val LocalImageLoader = staticCompositionLocalOf<ImageLoader?> { null }
@@ -91,6 +95,14 @@ fun TvSurface(
     onFocus: ((Boolean) -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    if (!LocalIsTv.current) {
+        Box(
+            modifier.clip(shape).background(container)
+                .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
+            content = content,
+        )
+        return
+    }
     val accent = LocalAccent.current
     Surface(
         onClick = onClick,
@@ -168,8 +180,9 @@ fun MediaCardView(
     var focused by remember { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
     val coverUrl = LocalCoverUrl.current(card)
-    LaunchedEffect(restoreFocus) {
-        if (restoreFocus) {
+    val isTv = LocalIsTv.current
+    LaunchedEffect(isTv, restoreFocus) {
+        if (isTv && restoreFocus) {
             runCatching { requester.requestFocus() }
             onRestored()
         }
@@ -276,6 +289,7 @@ fun StatusMessage(
 
 @Composable
 fun KeyHint(keys: String, label: String) {
+    if (!LocalIsTv.current) return
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             keys,

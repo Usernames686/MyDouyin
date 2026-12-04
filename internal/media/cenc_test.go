@@ -9,11 +9,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -447,7 +449,7 @@ func encryptSilentMP4(t *testing.T, key []byte, opts testEncOpts) ([]byte, []byt
 
 // buildSyntheticFragmentedMP4 constructs a fragmented MP4 (ftyp + moov + optional sidx + 2 moof/mdat fragments)
 // with two tracks (encrypted video track 1 + clear audio track 2) and returns (encrypted, expectedDecrypted).
-func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAIO bool) ([]byte, []byte) {
+func buildSyntheticFragmentedMP4(t testing.TB, key []byte, withSIDX bool, useSAIO bool) ([]byte, []byte) {
 	t.Helper()
 	block, err := aes.NewCipher(key)
 	if err != nil {
@@ -481,7 +483,7 @@ func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAI
 
 	makeVisualEntry := func(typ string, extra []byte) []byte {
 		body := make([]byte, 78+len(extra))
-		binary.BigEndian.PutUint16(body[6:8], 1)   // data_ref_idx
+		binary.BigEndian.PutUint16(body[6:8], 1) // data_ref_idx
 		binary.BigEndian.PutUint16(body[24:26], 160)
 		binary.BigEndian.PutUint16(body[26:28], 90)
 		copy(body[78:], extra)
@@ -654,11 +656,11 @@ func buildSyntheticFragmentedMP4(t *testing.T, key []byte, withSIDX bool, useSAI
 	var sidxBox []byte
 	if withSIDX {
 		var body bytes.Buffer
-		body.Write(binary.BigEndian.AppendUint32(nil, 1))     // reference_ID
-		body.Write(binary.BigEndian.AppendUint32(nil, 1000))  // timescale
-		body.Write(binary.BigEndian.AppendUint32(nil, 0))     // earliest_presentation_time
-		body.Write(binary.BigEndian.AppendUint32(nil, 0))     // first_offset
-		body.Write([]byte{0, 0, 0, 2})                        // reserved + reference_count = 2
+		body.Write(binary.BigEndian.AppendUint32(nil, 1))    // reference_ID
+		body.Write(binary.BigEndian.AppendUint32(nil, 1000)) // timescale
+		body.Write(binary.BigEndian.AppendUint32(nil, 0))    // earliest_presentation_time
+		body.Write(binary.BigEndian.AppendUint32(nil, 0))    // first_offset
+		body.Write([]byte{0, 0, 0, 2})                       // reserved + reference_count = 2
 		for _, sz := range []int{len(encF0), len(encF1)} {
 			body.Write(binary.BigEndian.AppendUint32(nil, uint32(sz)))
 			body.Write(binary.BigEndian.AppendUint32(nil, 1000)) // subsegment_duration
@@ -790,6 +792,7 @@ func assertProxyDecryptMatches(t *testing.T, encMP4, wantMP4, key []byte) {
 }
 
 func TestCENCProgressiveVariants(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 	cases := []struct {
 		name string
@@ -809,19 +812,32 @@ func TestCENCProgressiveVariants(t *testing.T) {
 }
 
 func TestCENCFragmentedMP4(t *testing.T) {
+	t.Parallel()
 	key := []byte("fedcba9876543210")
 	cases := []struct {
-		name     string
-		withSIDX bool
-		useSAIO  bool
+		name       string
+		withSIDX   bool
+		useSAIO    bool
+		brokenSIDX bool
 	}{
-		{"noSIDX_senc", false, false},
-		{"withSIDX_senc", true, false},
-		{"withSIDX_saio_saiz", true, true},
+		{"noSIDX_senc", false, false, false},
+		{"withSIDX_senc", true, false, false},
+		{"withSIDX_saio_saiz", true, true, false},
+		{"outOfBoundsSIDX", true, false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			enc, want := buildSyntheticFragmentedMP4(t, key, tc.withSIDX, tc.useSAIO)
+			if tc.brokenSIDX {
+				for _, data := range [][]byte{enc, want} {
+					boxes, err := parseBoxes(data, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// Claim the first referenced subsegment extends past EOF.
+					binary.BigEndian.PutUint32(data[boxes[2].payloadOffset()+24:], 1<<30)
+				}
+			}
 			// Test seeking directly into fragment 2 BEFORE any full GET so lazy moof parsing is exercised.
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				http.ServeContent(w, r, "frag.mp4", time.Time{}, bytes.NewReader(enc))
@@ -854,6 +870,7 @@ func TestCENCFragmentedMP4(t *testing.T) {
 }
 
 func TestCENCValidationErrors(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 
 	// Invalid key lengths must fail immediately.
@@ -908,9 +925,17 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 
 	vOff := mdatDataStart
 	vEntries := make([]sencEntry, vSamples)
+	vps, _ := hex.DecodeString("40010c02ffff016000000300000300000300000300ba00008824416048")
+	at := (32 << 10) - int(vOff) - 10
+	levelByte := at + 4 + bytes.IndexByte(vps, 186)
 	for i := range vSamples {
 		sample := bytes.Repeat([]byte{byte(0x10 + i)}, vSize)
-		clearMdat.Write(sample)
+		// Put a repeated VPS across the proxy's first 32 KiB write boundary.
+		binary.BigEndian.PutUint32(sample, uint32(at-4))
+		binary.BigEndian.PutUint32(sample[at:], uint32(len(vps)))
+		copy(sample[at+4:], vps)
+		next := at + 4 + len(vps)
+		binary.BigEndian.PutUint32(sample[next:], uint32(len(sample)-next-4))
 		var iv [16]byte
 		binary.BigEndian.PutUint64(iv[0:8], uint64(0x11110000+i))
 		vEntries[i] = sencEntry{
@@ -923,6 +948,8 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		enc := append([]byte(nil), sample...)
 		encryptSampleInPlace(block, enc, vEntries[i])
 		encMdat.Write(enc)
+		sample[levelByte] = 153
+		clearMdat.Write(sample)
 	}
 
 	aOff := mdatDataStart + uint64(clearMdat.Len())
@@ -1005,7 +1032,6 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 	}
 	// 红果's parameter sets (#52): 1080p HEVC that declares Level 6.2
 	// (0xba) in its hvcC, VPS and SPS. Served, it declares 5.1 (153).
-	vps, _ := hex.DecodeString("40010c02ffff016000000300000300000300000300ba00008824416048")
 	sps, _ := hex.DecodeString("420103016000000300000300000300000300ba0000a003c08010e596209105c9224413342111111111847f13872feffd7f367e5ffafe650f92feffd7f367e5ffafe3384020e6a020202080000003008000000f04")
 	pps, _ := hex.DecodeString("4401c1253c0ec9")
 	hvcC := func(level byte) []byte {
@@ -1058,20 +1084,30 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	diag := captureVideoDiag(t)
+	var diag lockedBuffer
+	wasOn := videoDiag.on.Swap(false)
+	t.Cleanup(func() { videoDiag.on.Store(wasOn) })
+	prev := log.Writer()
+	log.SetOutput(&diag)
+	t.Cleanup(func() { log.SetOutput(prev) })
 	proxyURL, rel, err := localProxy.registerOptions(context.Background(), srv.URL+"/big.mp4", StreamOptions{DecryptKey: key}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	localProxy.routeOf(proxyURL).logMFPlaybackFailure("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
-	rel()
-	if got := diag.String(); got != `MF playback failure: entry="hvc1" size=1080x1920 general_level_idc=186->153 rewrite=true decoder_input_subtype=unobserved (IMFMediaEngine) error=video: Media Foundation could not play the video (error 4, 0xc00d36b4)`+"\n" {
+	defer rel()
+	if got := diag.String(); !strings.HasSuffix(got, `MF playback failure: entry="hvc1" size=1080x1920 general_level_idc=186->153 rewrite=true decoder_input_subtype=unobserved (IMFMediaEngine) error=video: Media Foundation could not play the video (error 4, 0xc00d36b4)`+"\n") {
 		t.Fatalf("failure diagnostic = %q", got)
 	}
 	if got := bytesServed.Load(); got >= int64(encMP4.Len()/2) {
 		t.Fatalf("registration downloaded too much data: %d / %d bytes", got, encMP4.Len())
 	}
 
+	// Seek straight to the level byte past the cached probe, without the NAL header.
+	pos := int(vOff) + (vSamples-1)*vSize + levelByte
+	if code, got := httpGetRange(t, proxyURL, fmt.Sprintf("%d-%d", pos, pos)); code != http.StatusPartialContent || !bytes.Equal(got, []byte{153}) {
+		t.Fatalf("single-byte seek returned HTTP %d, body %x", code, got)
+	}
 	assertProxyDecryptMatches(t, encMP4.Bytes(), wantMP4.Bytes(), key)
 }
 
@@ -1087,6 +1123,10 @@ func (w *countingResponseWriter) Write(p []byte) (int, error) {
 }
 
 func TestCENCAVFoundationPlayback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("AVFoundation playback test runs on macOS")
 	}
@@ -1148,6 +1188,118 @@ func TestCENCAVFoundationPlayback(t *testing.T) {
 				t.Fatal("upstream server received no requests")
 			}
 		})
+	}
+}
+
+func BenchmarkCENCFragmentStart(b *testing.B) {
+	key := []byte("fedcba9876543210")
+	for _, indexed := range []bool{false, true} {
+		for _, seek := range []bool{false, true} {
+			b.Run(fmt.Sprintf("sidx=%t/seek=%t", indexed, seek), func(b *testing.B) {
+				enc, plain := buildSyntheticFragmentedMP4(b, key, false, false)
+				boxes, err := parseBoxes(enc, 0)
+				if err != nil {
+					b.Fatal(err)
+				}
+				initEnd := boxes[1].end()
+				fragEnd := boxes[3].end()
+				pad := makeBox("free", make([]byte, 12<<10))
+				encFrag := append(bytes.Clone(enc[initEnd:fragEnd]), pad...)
+				plainFrag := append(bytes.Clone(plain[initEnd:fragEnd]), pad...)
+				head := func(src []byte) []byte {
+					prefix := bytes.Clone(src[:initEnd])
+					if indexed {
+						body := make([]byte, 20)
+						binary.BigEndian.PutUint32(body[4:8], 1000)
+						binary.BigEndian.PutUint16(body[18:], 100)
+						for range 100 {
+							body = binary.BigEndian.AppendUint32(body, uint32(len(encFrag)))
+							body = binary.BigEndian.AppendUint32(body, 1000)
+							body = binary.BigEndian.AppendUint32(body, 0x80000000)
+						}
+						prefix = append(prefix, makeFullBox("sidx", 0, 0, body)...)
+					}
+					return prefix
+				}
+				data := append(head(enc), bytes.Repeat(encFrag, 100)...)
+				want := append(head(plain), bytes.Repeat(plainFrag, 100)...)
+				start := 0
+				if seek {
+					start = len(head(enc)) + 60*len(encFrag) + int(boxes[2].size) + 9
+				}
+				var requests atomic.Int64
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					time.Sleep(time.Millisecond)
+					http.ServeContent(w, r, "movie.mp4", time.Time{}, bytes.NewReader(data))
+				}))
+				defer upstream.Close()
+				var firstRequests, totalRequests int64
+				var firstTime time.Duration
+				b.ReportAllocs()
+				for range b.N {
+					b.StopTimer()
+					u, release, err := localProxy.registerOptions(b.Context(), upstream.URL+"/movie.mp4", StreamOptions{DecryptKey: key, Client: upstream.Client()}, true)
+					if err != nil {
+						b.Fatal(err)
+					}
+					before := requests.Load()
+					req, _ := http.NewRequest(http.MethodGet, u, nil)
+					req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+					b.StartTimer()
+					now := time.Now()
+					resp, err := http.DefaultClient.Do(req)
+					if err != nil {
+						b.Fatal(err)
+					}
+					var first [1]byte
+					_, err = io.ReadFull(resp.Body, first[:])
+					firstTime += time.Since(now)
+					firstRequests += requests.Load() - before
+					if err != nil || resp.StatusCode != 206 || resp.ContentLength != int64(len(want)-start) || first[0] != want[start] {
+						b.Fatalf("first byte = %v, HTTP=%d, length=%d, err=%v", first, resp.StatusCode, resp.ContentLength, err)
+					}
+					got, err := io.ReadAll(resp.Body)
+					resp.Body.Close()
+					totalRequests += requests.Load() - before
+					release()
+					if err != nil || !bytes.Equal(got, want[start+1:]) {
+						b.Fatalf("wrong range body, len=%d, err=%v", len(got), err)
+					}
+				}
+				b.ReportMetric(float64(firstRequests)/float64(b.N), "HTTP-before-byte0/op")
+				b.ReportMetric(float64(totalRequests)/float64(b.N), "HTTP-total/op")
+				b.SetBytes(int64(len(want) - start))
+				b.ReportMetric(float64(firstTime.Microseconds())/float64(b.N), "us/TTFB")
+			})
+		}
+	}
+}
+
+func BenchmarkCENCAuxRuns(b *testing.B) {
+	const count = 4096
+	data := make([]byte, count*16)
+	offsets := make([]uint64, count)
+	for i := range count {
+		// Non-contiguous, reverse-order offsets are legal in saio.
+		offsets[i] = uint64((count - 1 - i) * 16)
+		binary.BigEndian.PutUint64(data[offsets[i]:], uint64(i+1))
+	}
+	plan := &cencPlan{}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		entries, err := plan.readAuxSencEntries(b.Context(), 0, data, 0,
+			saioInfo{offsets: offsets}, saizInfo{sampleCount: count, defaultSize: 8}, nil,
+			trackEncInfo{perSampleIVSize: 8})
+		if err != nil || len(entries) != count {
+			b.Fatalf("entries=%d, err=%v", len(entries), err)
+		}
+		for i, e := range entries {
+			if binary.BigEndian.Uint64(e.iv[:8]) != uint64(i+1) {
+				b.Fatalf("incorrect sample IV at %d", i)
+			}
+		}
 	}
 }
 

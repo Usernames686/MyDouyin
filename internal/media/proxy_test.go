@@ -20,6 +20,7 @@ import (
 )
 
 func TestStreamProxyHeadersRangeAndCancel(t *testing.T) {
+	t.Parallel()
 	payload := strings.Repeat("0123456789abcdef", 64)
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +224,7 @@ func TestStreamProxyHLSRewriteAndHTTPProxy(t *testing.T) {
 // each segment with "Range: bytes=0-", to which the CDN answers 206, and
 // the Cloudflare in front at times gzips it unasked.
 func TestStreamProxyStripsFakeImageHeaderFromHLSSegments(t *testing.T) {
+	t.Parallel()
 	jfif := []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00\x48\x00\x48\x00\x00\xff\xdb\x00\x43\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x3f\xff\xd9")
 	ts := bytes.Repeat(append([]byte{0x47, 0x40, 0x11, 0x10}, bytes.Repeat([]byte{0xff}, tsPacketSize-4)...), 4)
 	disguised := append(append([]byte{}, jfif...), ts...)
@@ -296,6 +298,7 @@ func TestStreamProxyStripsFakeImageHeaderFromHLSSegments(t *testing.T) {
 }
 
 func TestStreamProxyReleaseAbortsBlockedUpstream(t *testing.T) {
+	t.Parallel()
 	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
@@ -327,6 +330,7 @@ func TestStreamProxyReleaseAbortsBlockedUpstream(t *testing.T) {
 }
 
 func TestStreamProxyCachesVODHeadAndStreamsTail(t *testing.T) {
+	t.Parallel()
 	// Payload larger than vodHeadCacheSize so head is served from RAM and tail streams from upstream.
 	payload := make([]byte, vodHeadCacheSize+32768)
 	for i := range payload {
@@ -394,6 +398,7 @@ func TestStreamProxyCachesVODHeadAndStreamsTail(t *testing.T) {
 // Playing from the start doesn't wait on the upstream a second time once
 // the cached head runs out (#28): the bytes past it are already coming.
 func TestStreamProxyPlayFromStartDoesNotStallAfterHead(t *testing.T) {
+	t.Parallel()
 	const ttfb = 400 * time.Millisecond
 	payload := bytes.Repeat([]byte("0123456789abcdef"), (2<<20)/16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -431,6 +436,7 @@ func TestStreamProxyPlayFromStartDoesNotStallAfterHead(t *testing.T) {
 // A preloaded video's held connection may be gone by its turn: the read
 // still gets the whole video, from a request of its own.
 func TestStreamProxyHeadRestDroppedUpstreamResumes(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("fedcba9876543210"), (1<<20)/16)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Range") != "bytes=0-" {
@@ -579,6 +585,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // A stream with its own Client (TikTok's, through TikTok's proxy) is fetched
 // through it alone; one without goes as before, never through it.
 func TestStreamProxyRouteClient(t *testing.T) {
+	t.Parallel()
 	payload := strings.Repeat("x", vodHeadCacheSize+4096) // past the head cache: the tail goes upstream
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeContent(w, r, "clip.mp4", time.Now(), strings.NewReader(payload))
@@ -616,6 +623,7 @@ func TestStreamProxyRouteClient(t *testing.T) {
 }
 
 func TestStreamProxySingleLineURLPlaylist(t *testing.T) {
+	t.Parallel()
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -648,6 +656,7 @@ func TestStreamProxySingleLineURLPlaylist(t *testing.T) {
 }
 
 func TestStreamProxyRejectsNonMediaTextHead(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/ctrl.mp4":
@@ -696,6 +705,7 @@ func testStsd(types ...string) []byte {
 }
 
 func TestHEV1PatchRenamesEveryStsdEntry(t *testing.T) {
+	t.Parallel()
 	join := func(stsd []byte) []byte {
 		return bytes.Join([][]byte{[]byte("ftyp....moov....trak"), stsd, []byte("mdat: hev1 dvhe stay as they are")}, nil)
 	}

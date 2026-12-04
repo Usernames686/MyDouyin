@@ -44,10 +44,8 @@ type tsSample struct {
 // samples into a single-program ISO/IEC 13818-1 MPEG-TS byte slice suitable for
 // native HLS playback on Windows Media Foundation and macOS AVFoundation.
 func muxDASHSegmentToTS(videoMeta *InitTrackMeta, videoSamples []fMP4Sample, audioMeta *InitTrackMeta, audioSamples []fMP4Sample) ([]byte, error) {
-	if videoMeta == nil {
-		return nil, errors.New("media: missing video metadata for TS mux")
-	}
 	var videoStreamType byte
+	if videoMeta != nil {
 	switch videoMeta.Codec {
 	case "avc":
 		videoStreamType = tsStreamAVC
@@ -55,6 +53,9 @@ func muxDASHSegmentToTS(videoMeta *InitTrackMeta, videoSamples []fMP4Sample, aud
 		videoStreamType = tsStreamHEVC
 	default:
 		return nil, errors.New("media: unsupported video codec for MPEG-TS mux: " + videoMeta.Codec)
+		}
+	} else if len(videoSamples) != 0 || audioMeta == nil {
+		return nil, errors.New("media: missing metadata for TS mux")
 	}
 	if audioMeta != nil {
 		if err := tsAudioSupported(audioMeta); err != nil {
@@ -94,7 +95,7 @@ func muxDASHSegmentToTS(videoMeta *InitTrackMeta, videoSamples []fMP4Sample, aud
 			payload: annexB,
 		})
 	}
-	if len(vItems) == 0 {
+	if videoMeta != nil && len(vItems) == 0 {
 		return nil, errors.New("media: empty video subsegment")
 	}
 
@@ -118,6 +119,10 @@ func muxDASHSegmentToTS(videoMeta *InitTrackMeta, videoSamples []fMP4Sample, aud
 				payload: payload,
 			})
 		}
+	}
+
+	if len(vItems) == 0 && len(aItems) == 0 {
+		return nil, errors.New("media: empty audio subsegment")
 	}
 
 	// Estimate output buffer capacity to minimize allocations.
@@ -173,7 +178,7 @@ func muxDASHSegmentToTS(videoMeta *InitTrackMeta, videoSamples []fMP4Sample, aud
 					combined = append(combined, aItems[j].payload...)
 				}
 			}
-			m.writeAudioPES(firstPTS, combined)
+			m.writeAudioPES(firstPTS, combined, videoMeta == nil)
 		} else {
 			v := vItems[vi]
 			vi++
@@ -342,17 +347,21 @@ func (m *tsMuxer) writePAT() {
 	m.writePSI(tsPIDPAT, &m.ccPAT, sec)
 }
 
-// writePMT declares the video and, unless audioStreamType is 0, the audio.
+// writePMT declares the streams and names the PID carrying the program clock.
 func (m *tsMuxer) writePMT(videoStreamType, audioStreamType byte) {
+	pcrPID := uint16(tsPIDVideo)
+	if videoStreamType == 0 {
+		pcrPID = tsPIDAudio
+	}
 	body := []byte{
 		0x00, 0x01, // program_number=1
 		0xC1,                                                 // version=0, current_next=1
 		0x00, 0x00,                                           // section_number, last_section_number
-		0xE0 | byte(tsPIDVideo>>8), byte(tsPIDVideo & 0xFF),  // PCR_PID = video
+		0xE0 | byte(pcrPID>>8), byte(pcrPID),
 		0xF0, 0x00,                                           // program_info_length = 0
-		videoStreamType,
-		0xE0 | byte(tsPIDVideo>>8), byte(tsPIDVideo & 0xFF),
-		0xF0, 0x00,
+	}
+	if videoStreamType != 0 {
+		body = append(body, videoStreamType, 0xE0|byte(tsPIDVideo>>8), byte(tsPIDVideo&0xFF), 0xF0, 0x00)
 	}
 	if audioStreamType != 0 {
 		body = append(body,
@@ -407,7 +416,7 @@ func (m *tsMuxer) writeVideoPES(pts, dts int64, isSync bool, payload []byte) {
 	m.writePESPackets(tsPIDVideo, &m.ccVideo, hdr[:hdrLen], payload, true, dts, isSync)
 }
 
-func (m *tsMuxer) writeAudioPES(pts int64, payload []byte) {
+func (m *tsMuxer) writeAudioPES(pts int64, payload []byte, withPCR bool) {
 	var hdr [14]byte
 	hdr[0], hdr[1], hdr[2] = 0x00, 0x00, 0x01
 	hdr[3] = 0xC0 // audio stream_id
@@ -419,7 +428,7 @@ func (m *tsMuxer) writeAudioPES(pts int64, payload []byte) {
 	hdr[7] = 0x80 // PTS only
 	hdr[8] = 5
 	encodeTS90k(hdr[9:14], 0x02, pts)
-	m.writePESPackets(tsPIDAudio, &m.ccAudio, hdr[:14], payload, false, 0, false)
+	m.writePESPackets(tsPIDAudio, &m.ccAudio, hdr[:14], payload, withPCR, pts, false)
 }
 
 func (m *tsMuxer) writePESPackets(pid uint16, cc *byte, pesHdr, payload []byte, withPCR bool, pcrBase int64, randomAccess bool) {

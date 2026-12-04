@@ -385,7 +385,7 @@ func (route *proxyRoute) serveSplitAudio(ctx context.Context, w http.ResponseWri
 			VideoDiagf("split audio from segment %d, picture %v after sound", i, lead)
 			w.WriteHeader(http.StatusOK)
 		}
-		if _, err := w.Write(stripTS(ts, isSplitSoundType)); err != nil {
+		if _, err := w.Write(stripTS(ts, true)); err != nil {
 			return
 		}
 		if flusher != nil {
@@ -464,11 +464,8 @@ func tsStreams(ts []byte, keep func(byte) bool) ([]uint16, bool) {
 	return nil, false
 }
 
-// stripTS returns the TS with only the streams of keep's types, its
-// pictures or its sound: the PAT, a PMT that lists only those, and their
-// packets. A packet of another stream that carries the program's
-// clock (PCR) keeps it, without payload.
-func stripTS(ts []byte, keep func(byte) bool) []byte {
+// stripTS retains either the sound or the pictures and the program clock.
+func stripTS(ts []byte, audioOnly bool) []byte {
 	ts = ts[:len(ts)-len(ts)%tsPacketSize]
 	pmtPID := -1
 	for i := 0; i+tsPacketSize <= len(ts); i += tsPacketSize {
@@ -486,9 +483,15 @@ func stripTS(ts []byte, keep func(byte) bool) []byte {
 	if pmtPID < 0 {
 		return ts
 	}
-	pids := map[uint16]bool{0: true, uint16(pmtPID): true}
+	var pids [8192 / 64]uint64
+	pids[0] = 1 // PAT
 	pcrPID := uint16(0x1FFF)
-	out := make([]byte, 0, len(ts))
+	capacity, keep := len(ts), isVideoStreamType
+	if audioOnly {
+		keep = isSplitSoundType
+		capacity = min(len(ts), max(96<<10, len(ts)/4))
+	}
+	out := make([]byte, 0, capacity)
 	for i := 0; i+tsPacketSize <= len(ts); i += tsPacketSize {
 		pkt := ts[i : i+tsPacketSize]
 		if pkt[0] != 0x47 {
@@ -500,18 +503,16 @@ func stripTS(ts []byte, keep func(byte) bool) []byte {
 			p, kept, pcr, ok := filterPMT(pkt, keep)
 			if ok {
 				for _, v := range kept {
-					pids[v] = true
+					pids[v/64] |= uint64(1) << (v % 64)
 				}
 				pcrPID = pcr
 				pkt = p
 			}
 			out = append(out, pkt...)
-		case pids[pid]:
+		case pids[pid/64]&(uint64(1)<<(pid%64)) != 0:
 			out = append(out, pkt...)
 		case pid == pcrPID:
-			if p, ok := pcrOnly(pkt); ok {
-				out = append(out, p...)
-			}
+			out = appendPCROnly(out, pkt)
 		}
 	}
 	return out
@@ -587,21 +588,18 @@ func filterPMT(pkt []byte, keep func(byte) bool) ([]byte, []uint16, uint16, bool
 	return out, kept, pcr, true
 }
 
-// pcrOnly keeps a packet's adaptation field, its PCR's, and drops its
-// payload.
-func pcrOnly(pkt []byte) ([]byte, bool) {
+// appendPCROnly retains the adaptation field of packets carrying a PCR.
+func appendPCROnly(out, pkt []byte) []byte {
 	afc := (pkt[3] >> 4) & 3
 	if afc != 2 && afc != 3 || pkt[4] == 0 || pkt[5]&0x10 == 0 {
-		return nil, false
+		return out
 	}
-	out := make([]byte, tsPacketSize)
-	copy(out, pkt[:4])
-	out[3] = out[3]&0xCF | 0x20 // adaptation field only
-	out[4] = 183
-	n := min(int(pkt[4]), 183)
-	copy(out[5:], pkt[5:5+n])
-	for i := 5 + n; i < tsPacketSize; i++ {
+	start := len(out)
+	out = append(out, pkt...)
+	out[start+3] = pkt[3]&0xCF | 0x20 // adaptation field only
+	out[start+4] = 183
+	for i := start + 5 + min(int(pkt[4]), 183); i < len(out); i++ {
 		out[i] = 0xFF
 	}
-	return out, true
+	return out
 }

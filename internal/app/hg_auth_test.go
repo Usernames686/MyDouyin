@@ -9,9 +9,11 @@ import (
 	"image/png"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
@@ -24,6 +26,8 @@ type fakeHGAccount struct {
 	polls     []hg.QRPollResult
 	cancelled []string
 	logouts   int
+	qrImage   []byte
+	webLogin  func(context.Context, map[string]string) (hg.Account, error)
 
 	hist      []hg.CloudProgress
 	singleErr error // book_type=4 history fails
@@ -47,8 +51,6 @@ func qrPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-var testQRImage []byte
-
 func (f *fakeHGAccount) Reconfigure(hg.Config) {}
 func (f *fakeHGAccount) LoggedIn() bool        { f.mu.Lock(); defer f.mu.Unlock(); return f.loggedIn }
 func (f *fakeHGAccount) CurrentAccount() hg.Account {
@@ -64,7 +66,7 @@ func (f *fakeHGAccount) Logout() error {
 	return nil
 }
 func (f *fakeHGAccount) QRGenerate(context.Context) (hg.QRCode, error) {
-	return hg.QRCode{AttemptID: "attempt-1", ImageBytes: testQRImage}, nil
+	return hg.QRCode{AttemptID: "attempt-1", ImageBytes: f.qrImage}, nil
 }
 func (f *fakeHGAccount) QRPoll(context.Context, string) (hg.QRPollResult, error) {
 	f.mu.Lock()
@@ -82,6 +84,15 @@ func (f *fakeHGAccount) QRComplete(context.Context, string) (hg.Account, error) 
 	f.loggedIn = true
 	f.account = hg.Account{BizUserID: "7001", Name: "追剧达人"}
 	return f.account, nil
+}
+func (f *fakeHGAccount) CompleteCookieLogin(ctx context.Context, cookies map[string]string) (hg.Account, error) {
+	acc, err := f.webLogin(ctx, cookies)
+	if err == nil {
+		f.mu.Lock()
+		f.loggedIn, f.account = true, acc
+		f.mu.Unlock()
+	}
+	return acc, err
 }
 func (f *fakeHGAccount) QRCancel(id string) {
 	f.mu.Lock()
@@ -160,7 +171,7 @@ func (f *fakeHGAccount) snapshot() (uploads []hg.CloudProgress, favWrites []stri
 
 func newHGAuthTestApp(t *testing.T, acct *fakeHGAccount) (*app, *ui.Tester) {
 	t.Helper()
-	testQRImage = qrPNG(t)
+	acct.qrImage = qrPNG(t)
 	a, tt := newHGTestApp(t, &stubHGService{})
 	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
 	a.switchMode(modeHongguo)
@@ -179,7 +190,7 @@ func TestHGQRLoginModalSignsIn(t *testing.T) {
 		t.Fatalf("登录 pill: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
-	if !a.hg.auth.loginOpen || !tt.HasText("扫码登录红果短剧") {
+	if !a.hg.auth.loginOpen || !tt.HasText("登录红果短剧") {
 		t.Fatalf("login dialog not open: %q", tt.Texts())
 	}
 	waitUntil(t, a, tt, "signed in", func() bool { return a.hg.auth.signedIn })
@@ -204,10 +215,15 @@ func TestHGLoginDialogCloseCancelsAttempt(t *testing.T) {
 	if a.hg.auth.loginOpen {
 		t.Fatal("login dialog survived the mode switch")
 	}
+	waitForHGQRCancel(t, acct)
+}
+
+func waitForHGQRCancel(t *testing.T, acct *fakeHGAccount) {
+	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if _, _, cancelled := acct.snapshot(); slices.Contains(cancelled, "attempt-1") {
-			break
+			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("QR attempt not cancelled")
@@ -216,7 +232,165 @@ func TestHGLoginDialogCloseCancelsAttempt(t *testing.T) {
 	}
 }
 
+func stubHGWebCookies(t *testing.T, read func() ([]mygo.Cookie, error), clear func() error) {
+	t.Helper()
+	interval, oldRead, oldClear := hgWebPollInterval, hgSiteCookies, hgClearWebCookies
+	hgWebPollInterval, hgSiteCookies, hgClearWebCookies = 5*time.Millisecond, read, clear
+	t.Cleanup(func() { hgWebPollInterval, hgSiteCookies, hgClearWebCookies = interval, oldRead, oldClear })
+}
+
+func clickHGWebTab(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	if err := tt.Click("手机号 / 网页登录"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+}
+
+func TestHGWebLoginSignsInAndSyncsCloud(t *testing.T) {
+	var cleared atomic.Bool
+	stubHGWebCookies(t, func() ([]mygo.Cookie, error) {
+		if !cleared.Load() {
+			t.Error("cookie polling began before old cookies were cleared")
+		}
+		return []mygo.Cookie{
+			{Name: "sessionid", Value: "foreign", Domain: "evilhongguoduanju.com"},
+			{Name: "sessionid", Value: "expired", Domain: ".hongguoduanju.com", Expires: time.Now().Add(-time.Hour)},
+			{Name: "sessionid", Value: "fresh", Domain: ".hongguoduanju.com"},
+			{Name: "sid_tt", Value: "foreign", Domain: "example.com"},
+		}, nil
+	}, func() error { cleared.Store(true); return nil })
+	acct := &fakeHGAccount{
+		favs: []hg.CloudFavorite{{Series: hg.Series{ID: "series1"}}},
+		webLogin: func(_ context.Context, cookies map[string]string) (hg.Account, error) {
+			if len(cookies) != 1 || cookies["sessionid"] != "fresh" {
+				t.Error("verification did not receive only the fresh official cookie")
+			}
+			return hg.Account{BizUserID: "7002", Name: "网页追剧用户"}, nil
+		},
+	}
+	a, tt := newHGAuthTestApp(t, acct)
+	t.Cleanup(a.hgCloseLogin)
+	if err := tt.Click("登录"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "native QR", func() bool { return a.hg.auth.qrBmp != nil })
+	if a.hg.auth.webView != nil || a.hg.auth.webCancel != nil || cleared.Load() {
+		t.Fatal("native QR opened or prepared a WebView")
+	}
+	clickHGWebTab(t, tt)
+	if a.hg.auth.loginMode != hgLoginWeb || a.hg.auth.qrCancel != nil || !tt.HasText("支持手机号短信验证码（含 +60 / +852 等海外区号）与滑块验证，登录成功后自动关闭") {
+		t.Fatalf("web login did not replace QR: %q", tt.Texts())
+	}
+	waitUntil(t, a, tt, "account and cloud refresh", func() bool {
+		return a.hg.auth.signedIn && a.hg.auth.histLoaded && a.hg.auth.favLoaded && a.hg.auth.resvLoaded
+	})
+	if a.hg.auth.loginOpen || a.hg.auth.webCancel != nil || !tt.HasText("网页追剧用户") || len(a.hg.auth.favs) != 1 {
+		t.Fatalf("web login did not close and sync: %q", tt.Texts())
+	}
+	waitForHGQRCancel(t, acct)
+}
+
+func TestHGWebLoginCancelsOnExit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit func(*app, *ui.Tester) error
+		qr   bool
+	}{
+		{name: "QR tab", qr: true, exit: func(a *app, tt *ui.Tester) error { return tt.Click("扫码登录") }},
+		{name: "dialog close", exit: func(a *app, tt *ui.Tester) error { return tt.Click("关闭") }},
+		{name: "backdrop", exit: func(a *app, tt *ui.Tester) error { tt.ClickAt(15, 15); return nil }},
+		{name: "mode switch", exit: func(a *app, tt *ui.Tester) error { a.switchMode(modeDouyin); return nil }},
+		{name: "window close", exit: func(a *app, tt *ui.Tester) error { a.hgClose(); return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubHGWebCookies(t, func() ([]mygo.Cookie, error) {
+				return []mygo.Cookie{{Name: "sid_tt", Value: "web-session", Domain: "hongguoduanju.com"}}, nil
+			}, func() error { return nil })
+			verification := make(chan context.Context, 1)
+			acct := &fakeHGAccount{webLogin: func(ctx context.Context, _ map[string]string) (hg.Account, error) {
+				verification <- ctx
+				<-ctx.Done()
+				return hg.Account{}, ctx.Err()
+			}}
+			a, tt := newHGAuthTestApp(t, acct)
+			t.Cleanup(a.hgCloseLogin)
+			a.hgOpenLogin()
+			tt.Frame()
+			clickHGWebTab(t, tt)
+			waitUntil(t, a, tt, "web verification", func() bool { return tt.HasText("正在校验账号数据…") })
+			var ctx context.Context
+			select {
+			case ctx = <-verification:
+			case <-time.After(time.Second):
+				t.Fatal("cookie verification did not start")
+			}
+			au := &a.hg.auth
+			done := au.webDone
+			if err := tc.exit(a, tt); err != nil {
+				t.Fatal(err)
+			}
+			if ctx.Err() != context.Canceled || au.webCancel != nil || au.webPhase != hgWebIdle || au.loginOpen != tc.qr {
+				t.Fatal("leaving web login did not cancel the attempt")
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("cookie polling survived closing the attempt")
+			}
+			if tc.qr {
+				waitUntil(t, a, tt, "new native QR", func() bool { return au.qrBmp != nil })
+			}
+		})
+	}
+}
+
+func TestHGWebLoginFailureSurfacesAndRefreshRetries(t *testing.T) {
+	var attempts, clears atomic.Int32
+	polledAfterCleanup := make(chan struct{}, 8)
+	stubHGWebCookies(t, func() ([]mygo.Cookie, error) {
+		if clears.Load() >= 2 {
+			select {
+			case polledAfterCleanup <- struct{}{}:
+			default:
+			}
+		}
+		return []mygo.Cookie{{Name: "sessionid", Value: "same-session", Domain: "hongguoduanju.com"}}, nil
+	}, func() error { clears.Add(1); return nil })
+	acct := &fakeHGAccount{webLogin: func(context.Context, map[string]string) (hg.Account, error) {
+		if attempts.Add(1) == 1 {
+			return hg.Account{}, hg.ErrAccountNotProvisioned
+		}
+		return hg.Account{BizUserID: "7003", Name: "重试成功"}, nil
+	}}
+	a, tt := newHGAuthTestApp(t, acct)
+	t.Cleanup(a.hgCloseLogin)
+	a.hgOpenLogin()
+	tt.Frame()
+	clickHGWebTab(t, tt)
+	waitUntil(t, a, tt, "verification error", func() bool { return tt.HasText(hg.ErrAccountNotProvisioned.Error()) })
+	deadline := time.After(time.Second)
+	for range 4 {
+		select {
+		case <-polledAfterCleanup:
+		case <-deadline:
+			t.Fatal("polling did not continue after failure and cookie cleanup")
+		}
+	}
+	if attempts.Load() != 1 || !a.hg.auth.loginOpen || !tt.HasText("账号校验失败，请重新登录") {
+		t.Fatalf("failed session was reverified or error was hidden: attempts=%d, texts=%q", attempts.Load(), tt.Texts())
+	}
+	if err := tt.Click("刷新"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "refreshed login", func() bool { return a.hg.auth.signedIn })
+	if attempts.Load() != 2 || clears.Load() != 3 || !tt.HasText("重试成功") {
+		t.Fatal("refresh did not start a fresh cookie verification")
+	}
+}
+
 func TestHGSettingsShowsHongguoAccount(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "追剧达人"}}
 	a, tt := newHGAuthTestApp(t, acct)
 	a.openSettings(settingsAccount)
@@ -235,6 +409,7 @@ func TestHGSettingsShowsHongguoAccount(t *testing.T) {
 // account's entries together, a series once, and logging out leaves only
 // this device's.
 func TestHGTrackMergesDeviceAndAccount(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const (
 		localFav  = "7300000000000000010"
@@ -362,6 +537,7 @@ func TestHGTrackMergesDeviceAndAccount(t *testing.T) {
 // A series the phone put in 追剧 shows as 追剧 on the detail page, and taking
 // it out there takes it off the account.
 func TestHGCloudFavoriteOnDetailPage(t *testing.T) {
+	t.Parallel()
 	const id = "7300000000000000001"
 	acct := &fakeHGAccount{
 		loggedIn: true,
@@ -390,6 +566,7 @@ func TestHGCloudFavoriteOnDetailPage(t *testing.T) {
 
 // Single videos are read after series; when they fail, the series still show.
 func TestHGCloudHistoryKeepsSeriesWhenSingleVideosFail(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{
 		hist: []hg.CloudProgress{
 			{Series: hg.Series{ID: "1"}, EpisodeIndex: 3, UpdatedAt: time.Unix(100, 0)},
@@ -408,6 +585,7 @@ func TestHGCloudHistoryKeepsSeriesWhenSingleVideosFail(t *testing.T) {
 }
 
 func TestHGMergedProgressResumesNewerRecord(t *testing.T) {
+	t.Parallel()
 	a, tt := newHGTestApp(t, &stubHGService{})
 	a.switchMode(modeHongguo)
 	tt.Frame()
@@ -443,6 +621,7 @@ func TestHGMergedProgressResumesNewerRecord(t *testing.T) {
 }
 
 func TestHGProgressUploadThrottlesAndCoalesces(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
 	a, _ := newHGAuthTestApp(t, acct)
 	series := hg.Series{ID: "7300000000000000001", EpisodeCount: 50}
@@ -480,6 +659,7 @@ func TestHGProgressUploadThrottlesAndCoalesces(t *testing.T) {
 }
 
 func TestHGLogoutWipesAccountStateAndDropsLateReplies(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{
 		loggedIn: true,
 		account:  hg.Account{BizUserID: "1", Name: "追剧达人"},
@@ -521,6 +701,7 @@ func TestHGLogoutWipesAccountStateAndDropsLateReplies(t *testing.T) {
 }
 
 func TestHGFavoriteToggleSyncsAccount(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}}
 	a, tt := newHGAuthTestApp(t, acct)
 	s := hg.Series{ID: "7300000000000000001", Title: "甲"}

@@ -1,0 +1,450 @@
+<doc>
+  <h1 id="bUbE340G">MyDouyin Android TV 适配版规划与架构设计</h1>
+  <alert id="3T7pvugE" type="important">
+    <p><b>核心结论（TL;DR）</b>：不要把现有 59,566 行鼠标优先的桌面 UI（<code>internal/app</code>）硬改适配到电视，而是直接复用仓库中已解耦的 <b>~60,000 行纯 Go 七平台协议与流媒体代理层</b>，通过极薄的 2 函数 JNI 入口在进程内启动 <code>127.0.0.1</code> Go Core，搭配 <b>Kotlin Jetpack Compose for TV + Media3 ExoPlayer</b> 原生大屏壳，并以同一套 HTTP/WS 契约实现「单机可独立运行 + 局域网桌面/NAS 伴侣按需增强」的混合架构。</p>
+  </alert>
+  <h2 id="d5ARg0aB">1. 目标范围与设计原则</h2>
+  <p id="3_9bxE90">本次规划面向 <b>Android TV / 电视盒子独立 APK</b>（小米、索尼、TCL、当贝、Google TV 等），覆盖全部七大模式（抖音、红果短剧、TikTok、B站、YouTube、人人视频、MyTV），采用「单机独立可用、可选配对桌面/NAS 同步与卸载重任务」的混合形态。</p>
+  <ul id="8fsaSP6N">
+    <li><b>从第一性原理重设计（Redesign from First Principles）</b>：桌面端围绕悬停、自由缩窗、引力场散点画布、托盘与多快捷键构建，电视端围绕 3 米视距（10-foot UI）、五键遥控器 2D 空间寻焦与 4K/HDR 硬件直出构建。两者共享协议与流媒体核心，不强行共用 UI 代码。</li>
+    <li><b>体验优先于实现便利（Experience First）</b>：客厅场景 90% 的口碑由「遥控器焦点零丢失」和「4K/HEVC/直播硬件播控稳定」决定。选型必须优先保证这两项达到一流水准。</li>
+    <li><b>边界清晰（Boundary Discipline）</b>：将 7 个平台的纯 Go 协议、流代理、跨端历史抽离为无头内核（<code>internal/core</code>），以类型化 HTTP/WS 契约与 TV 原生壳隔离，顺手为未来 Apple TV（tvOS）与 NAS 无头版铺好同一底座。</li>
+    <li><b>状态机建模（Model the Domain）</b>：用显式遥控器交互状态机取代零散按键条件判断，用幂等 LWW 同步协议管理跨端观看进度与配置。</li>
+  </ul>
+  <h2 id="8fOIqC1T">2. 现有代码资产盘点（实测）</h2>
+  <p id="OZRNSzJ_">对当前仓库非测试 Go 代码行数实测统计显示，MyDouyin 已经具备极高的前后端分离度：<code>internal/app</code> 以外的 10 个核心业务与流媒体包几乎完全不依赖 <code>mygo</code> UI（仅 <code>internal/media</code> 含 macOS/Windows 播放器绑定，约 15,000+ 行流代理与转封装逻辑为纯 Go）。</p>
+  <chart id="OtdSgXiC"><![CDATA[{
+  "version": 1,
+  "type": "bar",
+  "title": "MyDouyin 核心模块代码量分布（非测试 Go 代码行数，实测）",
+  "subtitle": "纯 Go 协议与媒体核心约 60,000 行可直接复用于 Android TV；桌面 UI 层约 59,566 行需为 10-foot 重写",
+  "x": "module",
+  "xLabel": "包模块",
+  "series": [
+    { "key": "reusable", "label": "可直接复用的纯 Go 核心" },
+    { "key": "platform", "label": "需平台替换 / TV 重写" }
+  ],
+  "stacked": true,
+  "data": [
+    { "module": "app (桌面UI)", "reusable": 0, "platform": 59566 },
+    { "module": "media (流代理/硬解)", "reusable": 15200, "platform": 6273 },
+    { "module": "tvbox", "reusable": 9337, "platform": 0 },
+    { "module": "hg (红果)", "reusable": 6908, "platform": 0 },
+    { "module": "bili (B站)", "reusable": 6202, "platform": 0 },
+    { "module": "dy (抖音)", "reusable": 4991, "platform": 0 },
+    { "module": "tiktok", "reusable": 3697, "platform": 0 },
+    { "module": "yt (YouTube)", "reusable": 3680, "platform": 0 },
+    { "module": "rr (人人)", "reusable": 3294, "platform": 0 },
+    { "module": "hub/sign/proxy", "reusable": 1043, "platform": 0 }
+  ],
+  "source": "实测于 /Users/marg/A/MyDouyin/internal（排除 *_test.go）；media 按纯 Go 代理与 OS 绑定拆分统计"
+}]]></chart>
+  <h2 id="WfbP29nz">3. 技术路线对比：MyGo Android 复用 vs Android TV 原生壳</h2>
+  <p id="MpuYLc4o">仓库当前依赖自有分支 <code>github.com/margbug01/mygo</code>，其已具备 <code>mygo build -platform android</code>（Gradle + NDK cgo <code>.so</code> + OpenGL ES 原生 UI + Kotlin 插件机制）。我们对 MyGo 源码做了逐行审计（<code>cmd/mygo/android.go</code>、<code>SurfaceWindow.kt</code>、<code>ui/focusgroup.go</code>、<code>plugins/videoplayer</code>），确认以下事实后对比两条路线：</p>
+  <table id="onSQ9H8B">
+    <tr>
+      <th>
+        <p>评估维度</p>
+      </th>
+      <th>
+        <p>方案 A：复用 MyGo Android（Go TV UI + MyGo 补丁 + Media3 插件）</p>
+      </th>
+      <th>
+        <p>方案 B（推荐）：Go 无头核心 + Android TV 原生壳（Compose for TV + Media3）</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><b>代码复用与语言栈</b></p>
+      </td>
+      <td>
+        <p>纯 Go 单语言栈；但实测 59.5K 行桌面 UI 无法直接复用，仍需新写一套 TV UI（仅复用 ~60K Go 协议与媒体层）。</p>
+      </td>
+      <td>
+        <p>同样 100% 复用 ~60K 行 Go 协议与媒体代理；UI 层采用 Kotlin Jetpack Compose for TV（Go + Kotlin 双栈，接口以本地 HTTP/WS 隔离）。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>遥控器 2D 焦点与导航手感</b></p>
+      </td>
+      <td>
+        <p><b>高风险</b>：实测 <code>mygo/ui/focusgroup.go</code> 仅有 1D 焦点组，<b>无 2D 几何空间寻焦</b>；<code>SurfaceWindow.kt</code> 缺失 <code>DPAD_CENTER</code>、<code>MENU</code>、<code>MEDIA_*</code> 键值。跨行寻焦、虚拟列表居中滚焦、弹窗焦点陷阱均需从零自研。</p>
+      </td>
+      <td>
+        <p><b>原生满血</b>：<code>androidx.tv:tv-material</code> 与 Compose 原生提供 2D 空间寻焦、<code>focusRestorer</code> 记忆恢复、TV Pivot 居中滚动、焦点放大与描边、长按连发与系统 Back 栈。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>4K/HDR/HEVC 播放与图层合成</b></p>
+      </td>
+      <td>
+        <p><b>高风险</b>：MyGo 内置 <code>plugins/videoplayer</code> 仅封装老旧 <code>MediaPlayer</code> + <code>TextureView</code>，无法承载 4K/HLS/DASH/CENC/直播。改写为 Media3 Kotlin 插件后，MyGo 的 OpenGL <code>SurfaceView</code> 与视频 <code>SurfaceView</code> 存在经典 Android 双 SurfaceView 挖洞 Z-Order 冲突，易在国产盒子出现黑屏、闪烁或弹幕遮挡。</p>
+      </td>
+      <td>
+        <p><b>最稳零黑科技</b>：Compose 通过 <code>AndroidView(SurfaceView)</code> 直嵌 Media3 <code>ExoPlayer</code>，弹幕/字幕/播控层由 Android HWUI 原生叠加于视频之上；支持 AFR 帧率匹配、隧道模式、Dolby/HDR 透传、音轨与外挂字幕。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>低配/存量国产电视兼容性</b></p>
+      </td>
+      <td>
+        <p><code>minSdk=26</code>（Android 8.0+）；全屏自绘 OpenGL ES 3.0 与中文光栅化在低端 Mali-450/G31 盒子并发 4K 硬解时易掉帧或遇驱动花屏。</p>
+      </td>
+      <td>
+        <p>可下探至 <code>minSdk=24</code>（Android 7.0+），走系统标准 Skia/HWUI 管线，对 Amlogic / Rockchip / MTK 各类电视 ROM 容忍度最高。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>系统能力整合</b></p>
+      </td>
+      <td>
+        <p>红果 HEIC 硬解（<code>ImageDecoder</code>）、系统代理检测（<code>ConnectivityManager</code>）、按需 <code>WebView</code> 签名、TVBox type-3 JAR 源均需逐个封装 MyGo Kotlin 插件。</p>
+      </td>
+      <td>
+        <p>原生身处 Android 进程，直接调用 <code>ImageDecoder</code>、Coil 硬件位图缓存、<code>ConnectivityManager</code>、按需 <code>WebView</code> 与沙盒 <code>DexClassLoader</code>，零跨桥摩擦。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>APK 体积与内存</b></p>
+      </td>
+      <td>
+        <p>约 18–25 MB/ABI；Go 侧软件解码图片（如红果 HEIC）较占内存与 CPU。</p>
+      </td>
+      <td>
+        <p>约 22–30 MB/ABI（拆分 <code>arm64-v8a</code> 与 <code>armeabi-v7a</code>）；Coil + <code>ImageDecoder</code> 硬件位图显著降低海报墙内存峰值。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>长期多端红利</b></p>
+      </td>
+      <td>
+        <p>自研的 MyGo 2D 焦点引擎可反哺桌面端 HTPC 模式，但无法覆盖 Apple TV（MyGo 无 tvOS 后端）。</p>
+      </td>
+      <td>
+        <p>倒逼抽离出稳定的 <b>Go 无头内核 + HTTP/WS 契约</b>，未来扩展 <b>Apple TV（SwiftUI tvOS）</b>、<b>NAS Web 端</b>或重构桌面端均可直接复用同一内核。</p>
+      </td>
+    </tr>
+  </table>
+  <alert id="9F2-pJ65" type="tip">
+    <p><b>选型结论</b>：推荐采用 <b>方案 B（Go 无头核心 + Compose for TV + Media3）</b>。方案 A 省不掉重写 TV UI 的工作量，却把风险压在了最难打磨的 2D 焦点引擎与双 SurfaceView 驱动兼容上；方案 B 既 100% 保留 Go 协议护城河，又能第一时间做出媲美成熟大屏产品的遥控器手感与 4K 播放体验。</p>
+  </alert>
+  <details id="_bQ8-eaS" summary="备选清单：若坚持走方案 A（MyGo Android），需要补齐的精确底层改造项" open="false">
+    <ul>
+      <li><b>Manifest 扩展</b>（<code>cmd/mygo/android.go:264-323</code>）：增加 <code>android.software.leanback</code>（<code>required=&quot;false&quot;</code>）、<code>android.hardware.touchscreen</code>（<code>required=&quot;false&quot;</code>）、<code>LEANBACK_LAUNCHER</code>、<code>android:banner</code>（320×180dp）以及 <code>network_security_config</code> 放行 <code>127.0.0.1</code> 与局域网明文流量。</li>
+      <li><b>遥控器键值补全</b>（<code>SurfaceWindow.kt:984-988</code>）：补充 <code>KEYCODE_DPAD_CENTER</code>、<code>KEYCODE_NUMPAD_ENTER</code>、<code>KEYCODE_MENU</code>、<code>KEYCODE_MEDIA_*</code>、<code>KEYCODE_CHANNEL_UP/DOWN</code>、<code>KEYCODE_INFO</code> 及长按 repeat 透传。</li>
+      <li><b>2D 空间焦点引擎</b>（<code>mygo/ui</code>）：新增基于几何包围盒的 4 方向最近邻寻焦、焦点记忆（按区域/行 ID）、虚拟列表聚焦居中滚动与模态焦点陷阱。</li>
+      <li><b>Media3 Kotlin 插件与双 Surface 合成</b>：废弃 <code>plugins/videoplayer</code> 的 <code>MediaPlayer</code>，用 Media3 <code>ExoPlayer</code> + <code>SurfaceView</code> 重写，并实现 MyGo GL <code>SurfaceView</code> 的 <code>setZOrderMediaOverlay(true)</code> 透明挖洞渲染。</li>
+    </ul>
+  </details>
+  <h2 id="0S7tV0zc">4. 总体系统架构与混合协同设计</h2>
+  <p id="IPYp9sK9">核心设计采用<b>「极薄 2 函数 JNI + 进程内本机 Loopback 服务 + 可选局域网伴侣协议」</b>。避免使用 <code>gomobile bind</code> 为七个平台数百个数据结构生成臃肿的跨语言胶水，而是让 Go Core 直接在进程内提供标准 JSON HTTP + WebSocket API 与流媒体本地代理。</p>
+  <mermaid id="5QWLeSu4">flowchart TB
+    subgraph TV[&quot;Android TV 独立 APK 进程&quot;]
+      UI[&quot;Jetpack Compose for TV\n(10-foot UI / 2D 焦点 / 弹幕字幕叠层)&quot;]
+      Player[&quot;Media3 ExoPlayer\n(SurfaceView 4K/HDR 硬解)&quot;]
+      Native[&quot;Android 原生适配层\n(ImageDecoder HEIC / 系统代理 / 按需 WebView)&quot;]
+      JNI[&quot;极薄 JNI 桥 (2 函数)\nStartCore() / StopCore()&quot;]
+
+      subgraph GoCore[&quot;进程内 Go Core (libmydouyin_core.so)&quot;]
+        API[&quot;127.0.0.1 Auth HTTP/WS API\n(Bearer Token 鉴权)&quot;]
+        Proxy[&quot;internal/media Loopback Proxy\n(CENC解密 / DASH·SABR桥接 / MKV·TS转封装 / 去广告)&quot;]
+        WebRemote[&quot;局域网手机扫码助手\n(http://tv-ip:port/remote)&quot;]
+        Hub[&quot;internal/hub\n(跨平台历史 / 跨源搜索 / LWW 同步)&quot;]
+        Engines[&quot;七大纯 Go 协议引擎 (懒加载)\ndy / hg / tiktok / bili / yt / rr / tvbox&quot;]
+        CompCli[&quot;Companion Client\n(mDNS 发现 / 配置同步 / 重任务卸载)&quot;]
+      end
+    end
+
+    subgraph Desktop[&quot;可选：家里桌面版 MyDouyin / NAS 伴侣&quot;]
+      CompSrv[&quot;Companion LAN Server\n(6位配对码 / 设备密钥)&quot;]
+      Heavy[&quot;重型能力池\n(YouTube BotGuard / 抖音·TikTok WebView签名\n海外代理网关 / xiugou-tv JAR引擎)&quot;]
+      DeskHub[&quot;桌面端配置、Session 与 Hub 历史&quot;]
+    end
+
+    Phone[&quot;手机浏览器（无需装 App）&quot;]
+
+    UI --&gt;|&quot;JSON HTTP/WS (127.0.0.1)&quot;| API
+    Player --&gt;|&quot;HLS/fMP4/Range (127.0.0.1)&quot;| Proxy
+    UI --- Player
+    UI --- Native
+    Native -.-&gt;|&quot;按需本机签名/HEIC&quot;| GoCore
+    JNI --&gt; GoCore
+    API --&gt; Hub
+    API --&gt; Engines
+    Engines --&gt; Proxy
+    Phone --&gt;|&quot;扫码推搜索词 / 粘贴订阅 / 登录&quot;| WebRemote
+    CompCli &lt;--&gt;|&quot;局域网加密同步 &amp; 按需卸载 (电脑离线自动降级)&quot;| CompSrv
+    CompSrv --- Heavy
+    CompSrv --- DeskHub</mermaid>
+  <h3 id="wYwgTN1n">4.1 极薄 JNI 与进程内契约边界</h3>
+  <ul id="l-tZ-pl7">
+    <li><b>JNI 只暴露两个入口</b>：<code>StartCore(dataDir, cacheDir, cfgJSON) -&gt; {&quot;apiAddr&quot;:&quot;127.0.0.1:xxxxx&quot;,&quot;mediaAddr&quot;:&quot;127.0.0.1:yyyyy&quot;,&quot;token&quot;:&quot;...&quot;}</code> 与 <code>StopCore()</code>，以及一个可选的内存告警回调 <code>TrimMemory(level)</code>。</li>
+    <li><b>本机环回安全隔离</b>：<code>StartCore</code> 每次冷启动生成 256-bit 随机 <code>token</code> 仅存内存，<code>/api/v1/*</code> 强制校验 <code>Authorization: Bearer &lt;token&gt;</code>，防止同机第三方 TV 应用探测本机端口读取账号 Cookie；流媒体代理延续 <code>internal/media/proxy.go</code> 现有的一次性随机路径令牌机制。</li>
+    <li><b>原生回调通道（Reverse Bridge）</b>：当 Go Core 在 Android 侧需要调用系统能力（如「读取当前系统代理」「本机 WebView 执行一次性签名 JS」「调用 Android <code>ImageDecoder</code> 解码红果 HEIC 封面」）时，通过本地 WebSocket 反向请求或极简回调注册到 Kotlin 层，确保 Go 包不反向耦合 Android SDK。</li>
+  </ul>
+  <h3 id="QR2lXjzX">4.2 混合模式：桌面端 / NAS 伴侣协同协议</h3>
+  <p id="NJlXYgIC">在现有桌面版 MyDouyin 的设置中新增「<b>客厅伴侣服务（局域网）</b>」（默认关闭），开启后通过 mDNS（<code>_mydouyin-companion._tcp</code>）广播，并在桌面端展示配对二维码与 6 位配对码。电视端扫码或输码完成一次配对后，建立长期设备密钥，获得四项增强能力（桌面离线时全部静默降级为纯单机模式）：</p>
+  <ol id="UkU_Uvqt">
+    <li><b>一键迁移与配置同步</b>：把桌面端已配好的 TVBox 订阅/网盘、M3U 直播源、TMDB Key、海外代理地址、弹幕屏蔽词以及 7 端已登录 Session 加密同步到电视，彻底消灭电视端繁琐配置。</li>
+    <li><b>跨端历史双向续播（基于 <code>internal/hub.Item</code>）</b>：复用 <code>hub.json</code> 数据结构，以 <code>(Source, ID)</code> 为主键、<code>WatchedAt</code> 为版本做幂等 Last-Write-Wins（LWW）增量合并。客厅看一半回书房电脑续播，反之亦然。</li>
+    <li>
+      <b>重型能力透明卸载（Offload Broker）</b>：当低配电视盒遇到以下瓶颈且局域网伴侣在线时，Go Core 自动走伴侣接口，无需电视侧拉起高内存 WebView 或 JVM：
+      <ul>
+        <li><b>YouTube 签名代算</b>：<code>POST /companion/v1/yt/prepare-sabr</code> 返回 <code>poToken</code> 与 <code>solvedN</code>（复用桌面端 <code>yt_web.go</code> 缓存的 12h minter）。</li>
+        <li><b>抖音 / TikTok 签名代签</b>：<code>POST /companion/v1/web/eval</code> 透明代理 <code>dy.Web</code> 接口，解决低配盒子缺 WebView 导致 TikTok 无法刷流、抖音无法点赞/过滑块的问题。</li>
+        <li><b>MyTV 安卓源引擎复用</b>：直接对接 <code>internal/tvbox/companion.go:63</code> 已内置的 <code>externalURL</code> 外部引擎机制，免在电视端额外折腾。</li>
+        <li><b>海外代理中继（可选）</b>：电视本身未配梯子时，可一键把桌面端海外代理作为 TikTok / YouTube 的上游出口。</li>
+      </ul>
+    </li>
+    <li><b>语义级投屏续播（Handoff &gt; DLNA）</b>：桌面端增加「发送到客厅 MyDouyin TV」按钮。不同于现有 DLNA 只能推送一条裸流地址，Handoff 推送的是完整 <code>hub.Item</code> 上下文（平台、片源 ID、集数、精确进度、字幕/弹幕偏好），电视端直接以全功能原生播放器接管续播，支持自动连播下一集与弹幕同步。</li>
+  </ol>
+  <h3 id="en3o0GGu">4.3 低配电视盒子（1.5–2GB RAM）生存护栏</h3>
+  <ul id="Kcja1OBC">
+    <li><b>Go 内存硬限</b>：保留 <code>debug.SetGCPercent(25)</code> 并增加 <code>debug.SetMemoryLimit(96 &lt;&lt; 20)</code>（96 MiB 软上限），确保 Go Core 与解码器/海报纹理和平共存。</li>
+    <li><b>严格七模式懒初始化</b>：沿用桌面端 <code>ensureHG</code> / <code>ensureBili</code> / <code>ensureYT</code> 等机制，未切换到的模式零初始化、零内存、零后台心跳。</li>
+    <li><b>硬件解码器及时释放</b>：国产电视 SoC 通常只允许 1–2 个并发 4K <code>MediaCodec</code> 实例。Activity <code>onStop</code> 时必须立刻 <code>exoPlayer.release()</code>（保留进度与播放上下文），<code>onStart</code> 时无感恢复，避免切回系统桌面或其他 App 时抢占解码器导致黑屏。</li>
+    <li><b>ABI 与网络策略</b>：发版同时构建 <code>arm64-v8a</code> 与 <code>armeabi-v7a</code> 双架构拆分 APK（大量存量小米/运营商盒子虽是 64 位芯片但跑 32 位系统）；配置 <code>network_security_config.xml</code> 放行 <code>127.0.0.1</code>、局域网与 TVBox/M3U 明文 HTTP 流；NKD r27+ 启用 16KB ELF 页对齐兼容 Android 15+。</li>
+  </ul>
+  <h2 id="gknDscp4">5. 全七模式 Android TV 适配矩阵与难点拆解</h2>
+  <p id="eK-44VaA">逐一核对仓库中 7 个模式的协议、鉴权、媒体流与交互依赖，明确各自在电视端单机与混合模式下的落地策略：</p>
+  <table id="f2hXZDNC">
+    <tr>
+      <th>
+        <p>模式</p>
+      </th>
+      <th>
+        <p>单机就绪度</p>
+      </th>
+      <th>
+        <p>电视端核心改造与技术难点</p>
+      </th>
+      <th>
+        <p>混合伴侣增益</p>
+      </th>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyTV</b><br />影视 / 网盘 / 直播</p>
+      </td>
+      <td>
+        <p>★★★★★<br />原生最契合</p>
+      </td>
+      <td>
+        <p>纯 Go T4/CMS/FongMi/OpenList/WebDAV/M3U/MKV·TS转封装/去插播广告全部直接复用。重点补齐：<b>① 手机扫码推送订阅链接与网盘配置</b>；<b>② 直播台号/分组遥控器上下换台</b>；<b>③ type-3 安卓源（JAR）</b>在 Android 上原生即为 DEX/JAR，可二期以独立沙盒进程 <code>DexClassLoader</code> 承载，一期先支持 T4/CMS/网盘/直播 + 伴侣 <code>externalURL</code>。</p>
+      </td>
+      <td>
+        <p>一键同步桌面全部订阅、网盘、TMDB Key 与 <code>xiugou-tv</code> 引擎。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyBili</b><br />哔哩哔哩</p>
+      </td>
+      <td>
+        <p>★★★★★<br />几乎零阻塞</p>
+      </td>
+      <td>
+        <p>纯 Go 协议、WBI 签名、应用内扫码登录（<code>bili_auth.go</code>）、分段弹幕、直播 WS 均开箱可用。播放端优化：Media3 可直接消费本地 DASH→HLS 代理，或进阶以 <code>MergingMediaSource</code> 直喂 DASH 音视频轨降低转封装延迟；弹幕在 1080p/4K 画布使用轻量 Canvas 叠层，默认仅占顶部 35% 避免遮挡字幕。</p>
+      </td>
+      <td>
+        <p>同步大会员/普通登录态、屏蔽词与多端进度。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyHongguo</b><br />红果短剧</p>
+      </td>
+      <td>
+        <p>★★★★☆<br />免登录即播</p>
+      </td>
+      <td>
+        <p>纯 Go 协议 + 流式 ISO-BMFF CENC（AES-128-CTR）回环解密直接喂 Media3。<b>关键坑点</b>：<code>heic_other.go</code> 使用纯 Go <code>gen2brain/h265</code> 软解签名 HEIC 封面，在低端 ARM 盒子上滑动海报墙会明显卡顿，必须切到 <b>Android 9+ 系统 <code>ImageDecoder</code> 硬解 + 紧凑 JPEG 磁盘缓存</b>（Android 7/8 回退缩图软解）。</p>
+      </td>
+      <td>
+        <p>同步追剧收藏、新剧预约与观看断点。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyRenren</b><br />人人视频</p>
+      </td>
+      <td>
+        <p>★★★★☆<br />大屏强场景</p>
+      </td>
+      <td>
+        <p>纯 Go 拉流、多季分组选集、阿里云 CDN 容灾、VIP 片头跳过与弹幕完整复用。鉴权改造：隐藏桌面端需要数美滑块（WebView）的短信登录，<b>主推「人人安卓 App 扫码登录」（<code>rr_auth.go</code> 已内置）</b>与桌面同步 Session。</p>
+      </td>
+      <td>
+        <p>同步账号会话与云端收藏。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyYouTube</b><br />YouTube</p>
+      </td>
+      <td>
+        <p>★★★★☆<br />登录天生 TV 化</p>
+      </td>
+      <td>
+        <p><code>yt_auth.go</code> 已原生使用 <b>YouTube TV OAuth2 设备码 + 手机扫码</b>；纯 Go SABR 流直接由本地代理输出给 Media3（自动优先硬件 AV1/VP9/H.264 轨，并输出中英双语字幕）。<b>关键难点</b>：<code>yt_web.go</code> 的 BotGuard WebPO minter 与 <code>base.js</code> n-param 签名依赖 WebView，需实现「<b>伴侣代算优先 → 本机隐藏 Android WebView 兜底</b>」双轨机制，并在系统代理外支持手机推送代理地址。</p>
+      </td>
+      <td>
+        <p><b>核心增益</b>：桌面代算 BotGuard + 共享海外代理网关，规避低配盒子 WebView 缺失或 OOM。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyDouyin</b><br />抖音</p>
+      </td>
+      <td>
+        <p>★★★☆☆<br />只读单机 / 写与登录受限</p>
+      </td>
+      <td>
+        <p>纯 Go 推荐流、热搜、直播与 <code>a_bogus</code> 可直接单机浏览。<b>难点</b>：点赞/收藏/关注/登录/滑块验证依赖 <code>dy.Web</code>（WebView）。TV 端无法鼠绘滑块：登录主推「抖音 App 扫码」或桌面同步 <code>cookies.json</code>；写操作按「伴侣 <code>dy.Web</code> 代签优先 → 本机 WebView 尝试 → 降级只读提示」处理。</p>
+      </td>
+      <td>
+        <p><b>核心增益</b>：免扫码继承登录态，透明过风控与写操作签名。</p>
+      </td>
+    </tr>
+    <tr>
+      <td>
+        <p><b>MyTikTok</b><br />TikTok</p>
+      </td>
+      <td>
+        <p>★★☆☆☆<br />重度依赖 WebView 与代理</p>
+      </td>
+      <td>
+        <p>实测 <code>internal/tiktok/client.go</code> 的核心推荐流与作者页请求经由 <code>dy.Web</code> 获取 X-Bogus / X-Gnarly / msToken，且强依赖海外代理。中高端盒子（Google TV / Sony / Shield）可跑本机按需 WebView + 本地代理；中低配国产盒子强烈建议通过<b>混合伴侣代理 <code>dy.Web</code> 与流转发</b>来保证丝滑流畅与中文字幕翻译。</p>
+      </td>
+      <td>
+        <p><b>质变增益</b>：让 2GB 低配国产电视盒也能稳定刷 TikTok + 双语翻译字幕。</p>
+      </td>
+    </tr>
+  </table>
+  <h2 id="Uug4NNFz">6. 10-Foot 客厅大屏 UI 与遥控器交互设计</h2>
+  <p id="7CR2G2SS">电视端以「<b>3 米清晰可读、最简 5 键遥控器全覆盖、零打字成本</b>」为铁律，彻底告别桌面端细碎控件与鼠标悬停逻辑。</p>
+  <h3 id="lIv8LHsz">6.1 视觉与空间规范</h3>
+  <ul id="qv8iZt5V">
+    <li><b>基准画布与安全区</b>：以 <code>1920×1080</code>（960×540dp）为基准设计，严格保留 <b>5% Overscan 安全边距</b>（左右 48dp、上下 27dp），确保老款电视不裁切边缘导航与字幕。</li>
+    <li><b>默认纯黑黑洞深色主题</b>：客厅暗光观影护眼且防 OLED 烧屏；保留七大模式各自品牌强调色，聚焦时仅用当前模式主色点亮 2.5dp 焦点边框与柔和背光。</li>
+    <li><b>焦点视觉反馈</b>：聚焦卡片统一 <code>scale(1.06)</code>（160ms 缓动）、提升阴影层级、2.5dp 品牌色描边，标题超长时停留 600ms 后自动单行跑马灯（Marquee）。</li>
+    <li><b>大屏字号底线</b>：页面主标题 24–28sp、分区标题 18–20sp、卡片标题 15–16sp、元信息角标 ≥ 12–13sp；绝不照搬桌面端 10–11sp 密集排版。</li>
+  </ul>
+  <h3 id="-EkXicdQ">6.2 信息架构：折叠左轨 + 横竖屏差异化大屏布局</h3>
+  <ul id="C3ZjciXG">
+    <li>
+      <b>全局左侧可折叠导航轨（Navigation Rail）</b>：常态收起为 64dp 极简图标栏，焦点移入最左列自动平滑展开至 210dp 显示文字标签：
+      <ul>
+        <li><b>顶部全局区</b>：「跨源搜索」「跨平台历史（置顶继续观看）」「七模式切换胶囊」（按 <code>OK</code> 展开 7 品牌横排卡片一键秒切，切换自动保存原模式浏览焦点与滚动位置）。</li>
+        <li><b>中部模式频道区</b>：随当前模式动态变化（例如 MyTV：发现 / 片库 / 网盘 / 直播 / 片源；B站：首页 / 动态 / 热门 / 番剧 / 直播 / 我的；红果：推荐 / 真人剧 / 漫剧 / 榜单 / 追剧；抖音：推荐 / 关注 / 直播 / 历史）。</li>
+        <li><b>底部工具区</b>：「手机扫码助手 / 桌面伴侣状态灯」「设置」。</li>
+      </ul>
+    </li>
+    <li><b>横屏长视频模式（MyTV / 人人 / B站 / YouTube）</b>：顶部精简焦点详情预览头（聚焦下方卡片停顿 400ms 后平滑切换背景剧照、评分、简介与续播状态，避免快速按键时频繁闪图）+ 多行横向书架（<code>LazyColumn</code> 嵌套 <code>LazyRow</code>，焦点行自动垂直居中锚定）。16:9 卡片每行 4 列，2:3 / 3:4 竖版海报每行 6 列。</li>
+    <li>
+      <b>竖屏短视频 / 短剧破局方案（抖音 / TikTok / 红果）</b>：拒绝拉伸变形，也拒绝大片死黑边。采用<b>「黄金三分大屏舞台」</b>：
+      <ul>
+        <li><b>中央</b>：满高 9:16 原生高清视频画布；两侧默认衬以极低亮度动态高斯模糊氛围光（设置中可一键切「OLED 纯黑省电」）。</li>
+        <li><b>右侧信息区（常驻轻态 / 可展开抽屉）</b>：天然利用 16:9 宽屏右侧余量——常态显示精简作品标题、作者、剧集进度与按键提示；按 <code>→</code> 立刻展开完整评论区、红果分组选集表或 TikTok 中英双语翻译文案，边看边翻评论不遮挡视频。</li>
+      </ul>
+    </li>
+  </ul>
+  <h3 id="ZnerMgSB">6.3 遥控器按键状态机（最简 5 键全覆盖）</h3>
+  <p id="4GlDA2fe">将全部遥控器输入建模为显式状态机，杜绝不同页面按键语义冲突。支持标准 5 键（方向键 / OK / Back / Menu）并自动兼容带媒体专用键（PlayPause / Channel± / FF / Rew）的遥控器：</p>
+  <mermaid id="cV9onGi3">stateDiagram-v2
+    [*] --&gt; BrowseRail : &quot;启动默认焦点或按 ← 至最左&quot;
+    BrowseRail --&gt; BrowseContent : &quot;→ / OK 选中频道&quot;
+    BrowseRail --&gt; ModePicker : &quot;OK 点击模式胶囊 / Menu&quot;
+    ModePicker --&gt; BrowseContent : &quot;OK 确认切换模式&quot;
+    ModePicker --&gt; BrowseRail : &quot;Back&quot;
+
+    BrowseContent --&gt; BrowseRail : &quot;最左列按 ← / Back 首次&quot;
+    BrowseContent --&gt; DetailSheet : &quot;OK (剧集/影视卡片)&quot;
+    BrowseContent --&gt; LongPlayer : &quot;OK (B站/YT/直播直播)&quot;
+    BrowseContent --&gt; ShortFeed : &quot;OK (抖音/TikTok/红果刷剧)&quot;
+
+    DetailSheet --&gt; LongPlayer : &quot;OK 播放/续播&quot;
+    DetailSheet --&gt; BrowseContent : &quot;Back&quot;
+
+    state LongPlayer {
+      [*] --&gt; Playing
+      Playing --&gt; SeekPreview : &quot;← / → (轻按±10s / 长按加速)&quot;
+      SeekPreview --&gt; Playing : &quot;松手确认 / OK&quot;
+      Playing --&gt; BottomDrawer : &quot;↓ / Menu (选集/换源/画质/倍速/字幕/弹幕)&quot;
+      Playing --&gt; ChannelList : &quot;↑ 或 OK (直播模式换台分组)&quot;
+      BottomDrawer --&gt; Playing : &quot;Back&quot;
+      ChannelList --&gt; Playing : &quot;OK 切台 / Back&quot;
+    }
+    LongPlayer --&gt; BrowseContent : &quot;Playing 态按 Back&quot;
+
+    state ShortFeed {
+      [*] --&gt; FeedPlaying
+      FeedPlaying --&gt; FeedPlaying : &quot;↑ / ↓ 上下条秒切 (预热下一条)&quot;
+      FeedPlaying --&gt; Speed2x : &quot;长按 → (松手恢复 1x)&quot;
+      Speed2x --&gt; FeedPlaying : &quot;松开 →&quot;
+      FeedPlaying --&gt; SideDrawer : &quot;轻按 → (展开评论 / 红果选集 / 译文)&quot;
+      FeedPlaying --&gt; ActionDock : &quot;← / Menu (点赞/收藏/关注/合集/清屏)&quot;
+      SideDrawer --&gt; FeedPlaying : &quot;← / Back&quot;
+      ActionDock --&gt; FeedPlaying : &quot;→ / Back&quot;
+    }
+    ShortFeed --&gt; BrowseContent : &quot;FeedPlaying 态按 Back&quot;</mermaid>
+  <h3 id="YJ72RA--">6.4 根治 TV 痛点：「零打字」手机扫码助手</h3>
+  <p id="vje143Q3">电视上用方向键敲汉字、输订阅 URL 和登录密码是最大的流失点。Go Core 内置一个极轻量（&lt;30 KB 单文件内嵌 HTML，无需手机装 App）的局域网 Web 遥控页（<code>http://&lt;tv-ip&gt;:&lt;port&gt;/remote</code>），电视端随时展示二维码：</p>
+  <ul id="KYaB8X7C">
+    <li><b>搜索推词与直达</b>：手机端输入中文搜索词、粘贴 BV 号 / YouTube 链接 / 抖音分享口令，电视端实时收到并直接跳转搜索结果或开播。</li>
+    <li><b>片源与代理一键粘贴</b>：手机端粘贴 TVBox 订阅链接或 JSON、OpenList / WebDAV 地址账号、M3U 直播源、代理地址与 TMDB Key，经校验后直接写入电视端 Go Core。</li>
+    <li><b>七模式零密码登录矩阵</b>：B站（App 扫码）、YouTube（TV 设备码扫码）、人人视频（App 扫码）、MyTV 网盘（爬虫二维码扫码）、抖音 / TikTok（扫码或桌面伴侣一键同步，亦支持手机端导入 Cookie），全流程无需在电视上输入一行密码。</li>
+    <li><b>无手机兜底</b>：搜索页同时提供专为遥控器优化的「拼音首字母九宫格键盘（T9）+ 热搜榜单 + 历史搜索胶囊」，单手用遥控器 3 秒也能搜片。</li>
+  </ul>
+  <h2 id="jOoh4Ewb">7. 目录组织与分阶段交付路线图</h2>
+  <p id="iLTgEEbM">建议保持<b>单一主仓库（Monorepo）</b>管理，避免 Go 协议升级时 TV 端与桌面端分叉漂移：在仓库内抽离无头核心包 <code>internal/core</code>，新增 <code>tv/android/</code>（Gradle + Compose for TV + Media3）与 <code>cmd/tvcore/</code>（编译为 <code>libmydouyin_core.so</code> 的 cgo 共享库入口）。</p>
+  <codeblock id="tnN6hr8M" lang="text">MyDouyin/
+├── internal/
+│   ├── dy/ hg/ tiktok/ bili/ yt/ rr/ tvbox/ hub/ sign/ netproxy/   # 现有纯 Go 协议层（0 改动复用）
+│   ├── media/                  # 拆分纯 Go 代理与 OS 播放绑定，新增 GOOS=android 代理导出
+│   ├── core/                   # 【新增】无头统一内核：7模式状态协调 + HTTP/WS API + 手机扫码助手
+│   ├── companion/              # 【新增】桌面/NAS 伴侣服务与 TV 客户端（mDNS / LWW同步 / Offload）
+│   └── app/                    # 现有 macOS/Windows 桌面 UI（仅接入 companion 服务端开关与 Handoff）
+├── cmd/
+│   └── tvcore/                 # 【新增】Android NDK cgo 入口（StartCore / StopCore / TrimMemory）
+├── tv/
+│   └── android/                # 【新增】Kotlin Jetpack Compose for TV + Media3 ExoPlayer 工程
+└── scripts/
+    └── build-android-tv.sh     # 【新增】一键编译 arm64-v8a / armeabi-v7a .so + 打包签名 APK</codeblock>
+  <steps id="Wvcb2l7u">
+    <step id="s_5z26wns5" title="Phase 0 · 无头核心验证与 Android 原型跑通">
+      <p>将 <code>internal/media</code> 的纯 Go 回环代理抽离平台条件编译使其通过 <code>GOOS=android</code> 编译；建立 <code>cmd/tvcore</code> 最小 2 函数 JNI + <code>127.0.0.1</code> Token 鉴权 HTTP 服务；在 Android TV 模拟器 / 真机上跑通 <b>Compose TV + Media3 播放本地 Go 代理的 HLS/MKV 流</b>，实测冷启内存与 4K 硬解帧率。</p>
+      <p><b>验收标准</b>：一键脚本产出 <code>arm64-v8a</code> 与 <code>armeabi-v7a</code> APK，真机打开即可硬解播放本地代理流，<code>onStop</code> 正常释放 <code>MediaCodec</code>。</p>
+    </step>
+    <step id="s_ssi9trjw" title="Phase 1 · TV 底座 + MyTV 与 MyBili 首批落地（MVP）">
+      <p>落地 10-foot 设计系统（左轨导航、焦点体系、Overscan 安全区、遥控器状态机、内置手机扫码助手 Web 页）；接入 <code>internal/core</code> 首批两个大屏契合度最高的模式：<b>MyTV（订阅/网盘/直播/换源/字幕/跳过片头）</b>与 <b>MyBili（扫码登录/首页/番剧/直播/分段弹幕/多P选集）</b>，含跨平台历史页。</p>
+      <p><b>验收标准</b>：仅凭小米 5 键遥控器 + 手机扫码，完成导入订阅、B站扫码登录、选集切画质、直播换台与全屏弹幕播放，零焦点丢失。</p>
+    </step>
+    <step id="s_2c8nj8gp" title="Phase 2 · 剧集与长视频补齐（红果 + 人人 + YouTube）">
+      <p>接入 <b>红果短剧</b>（Kotlin <code>ImageDecoder</code> 硬解 HEIC 封面 + CENC 回环流播放 + 9:16 氛围光与右侧选集抽屉）、<b>人人视频</b>（App 扫码登录 + 多季选集 + CDN 容灾 + 弹幕）与 <b>YouTube</b>（TV OAuth2 扫码 + SABR 播放 + 中英双语字幕 + 本机隐藏 WebView 兜底签名 + 海外代理设置）。</p>
+      <p><b>验收标准</b>：五大长视频/短剧模式全量可用，低配 2GB 电视盒连续切换 30 集不 OOM。</p>
+    </step>
+    <step id="s_rd4hqvjt" title="Phase 3 · 混合架构：桌面/NAS 伴侣联动">
+      <p>在桌面版 MyDouyin 上线「客厅伴侣服务」与「发送到客厅电视（Handoff）」；实现 mDNS 自动发现、6 位码配对、配置与 Session 加密一键同步、<code>internal/hub</code> 历史 LWW 双向合并，以及 YouTube BotGuard / MyTV <code>externalURL</code> 引擎 / 海外代理透明卸载。</p>
+      <p><b>验收标准</b>：桌面关机时电视纯单机正常使用；桌面开机配对后 5 秒内完成配置迁移、历史双向续播与无 WebView 的 YouTube SABR 秒播。</p>
+    </step>
+    <step id="s_18j5twy9" title="Phase 4 · 抖音与 TikTok 大屏刷屏体验 + 正式发版管线">
+      <p>接入 <b>抖音</b> 与 <b>TikTok</b>（9:16 三分舞台、上下键秒切预热、长按 <code>→</code> 2x 倍速、侧滑评论/译文抽屉、伴侣 <code>dy.Web</code> 透明代签与本机降级）；补齐 GitHub Releases + R2 电视端应用内 APK 自更新检测与下载安装流程。</p>
+      <p><b>验收标准</b>：七大模式全部在 Android TV 完整闭环，建立自动化构建与 R2 分发流水线。</p>
+    </step>
+  </steps>
+  <h2 id="5XSotrwZ">8. 待你拍板的关键决策点</h2>
+  <p id="BhFyGpjT">以下 4 项决定落地细节，你可以直接在此页点选或在终端回复确认，确认后即可进入 Phase 0 脚手架实施：</p>
+  <ol id="s_7YuGLc">
+    <li>技术栈最终定案：<ask id="tv-tech-stack" recommend="compose-tv"><option value="compose-tv">采用推荐方案 B：Go 核心 + Compose for TV + Media3</option><option value="mygo-android">坚持方案 A：全复用 MyGo Android 并补齐 TV 底层能力</option></ask></li>
+    <li>Android 最低系统版本支持：<ask id="tv-min-sdk" recommend="api24"><option value="api24">API 24（Android 7.0+，覆盖更多老旧国产盒子）</option><option value="api26">API 26（Android 8.0+，与现代 TV 与 MyGo 对齐）</option></ask></li>
+    <li>MyTV 的 type-3 安卓源（JAR/脚本爬虫）在 TV 端策略：<ask id="tv-mytv-jar" recommend="companion-first"><option value="companion-first">先支持 T4/CMS/网盘/直播 + 伴侣复用桌面引擎，二期再做 Android 本地沙盒承载</option><option value="local-dex">一期即在 Android 端接入本地 DexClassLoader 承载 type-3 JAR</option><option value="no-jar">TV 端聚焦纯 Go 的 T4/CMS/网盘/直播，不承载第三方闭源 JAR</option></ask></li>
+    <li>首个可安装验证的 MVP 范围：<ask id="tv-phase1-scope" recommend="mytv-bili"><option value="mytv-bili">MyTV + MyBili + 跨端历史 + 手机扫码助手（最快验证全链路）</option><option value="mytv-rr-hg">MyTV + 人人视频 + 红果短剧（先覆盖纯追剧观影）</option><option value="all-skeleton">一次搭完七模式外壳框架，再逐个填满播放与详情</option></ask></li>
+  </ol>
+</doc>

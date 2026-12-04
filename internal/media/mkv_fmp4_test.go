@@ -22,6 +22,7 @@ import (
 )
 
 func TestEBMLPrimitives(t *testing.T) {
+	t.Parallel()
 	// Element IDs (1..4 bytes)
 	idCases := []struct {
 		raw  []byte
@@ -78,6 +79,7 @@ func TestEBMLPrimitives(t *testing.T) {
 }
 
 func TestSplitMKVLacedFrames(t *testing.T) {
+	t.Parallel()
 	// 0: No lacing
 	frames := splitMKVLacedFrames([]byte{1, 2, 3, 4}, 0)
 	if len(frames) != 1 || !bytes.Equal(frames[0], []byte{1, 2, 3, 4}) {
@@ -108,9 +110,9 @@ func TestSplitMKVLacedFrames(t *testing.T) {
 
 	// 3: EBML lacing (3 frames: 5, 3 [delta -2], 4 [remainder])
 	var ebml bytes.Buffer
-	ebml.WriteByte(2)          // 3 frames
-	ebml.WriteByte(0x80 | 5)   // first size = 5
-	ebml.WriteByte(0x80 | 61)  // signed delta = 61 - 63 = -2 -> size = 3
+	ebml.WriteByte(2)         // 3 frames
+	ebml.WriteByte(0x80 | 5)  // first size = 5
+	ebml.WriteByte(0x80 | 61) // signed delta = 61 - 63 = -2 -> size = 3
 	ebml.WriteString("12345abcWXYZ")
 	frames = splitMKVLacedFrames(ebml.Bytes(), 3)
 	if len(frames) != 3 || string(frames[0]) != "12345" || string(frames[1]) != "abc" || string(frames[2]) != "WXYZ" {
@@ -148,6 +150,7 @@ func encodeTestEBML(id uint32, payload []byte) []byte {
 }
 
 func TestParseMKVMetadataAndTrackSelection(t *testing.T) {
+	t.Parallel()
 	// Build SeekHead pointing to Cues at relative offset 100000.
 	seekEntry := append(
 		encodeTestEBML(ebmlIDSeekID, []byte{0x1C, 0x53, 0xBB, 0x6B}),
@@ -181,9 +184,9 @@ func TestParseMKVMetadataAndTrackSelection(t *testing.T) {
 	}, nil))
 
 	colourBox := encodeTestEBML(ebmlIDColour, bytes.Join([][]byte{
-		encodeTestEBML(ebmlIDColourPrimaries, []byte{9}),      // BT.2020
-		encodeTestEBML(ebmlIDTransferChar, []byte{16}),        // PQ
-		encodeTestEBML(ebmlIDMatrixCoefficients, []byte{9}),   // BT.2020nc
+		encodeTestEBML(ebmlIDColourPrimaries, []byte{9}),    // BT.2020
+		encodeTestEBML(ebmlIDTransferChar, []byte{16}),      // PQ
+		encodeTestEBML(ebmlIDMatrixCoefficients, []byte{9}), // BT.2020nc
 	}, nil))
 	videoBox := encodeTestEBML(ebmlIDVideo, bytes.Join([][]byte{
 		encodeTestEBML(ebmlIDPixelWidth, []byte{0x0F, 0x00}),  // 3840
@@ -420,6 +423,10 @@ func verifyRemuxedMKVWithFFprobe(t *testing.T, dir, proxyM3U8, wantCodec, wantAu
 }
 
 func TestMKVRemuxHEVCAndH264WithAVFoundationAndSeek(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	dir := t.TempDir()
 
 	cases := []struct {
@@ -502,6 +509,7 @@ func TestMKVRemuxHEVCAndH264WithAVFoundationAndSeek(t *testing.T) {
 }
 
 func TestMKVRemoteRangeCuesAndSegments(t *testing.T) {
+	t.Parallel()
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
@@ -616,6 +624,7 @@ func testHVCC() []byte {
 }
 
 func TestMKVHDRAndDolbyVisionMetadata(t *testing.T) {
+	t.Parallel()
 	f32 := func(v float64) []byte { return binary.BigEndian.AppendUint32(nil, math.Float32bits(float32(v))) }
 	var md [][]byte
 	for i, v := range []float64{0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290, 1000, 0.005} {
@@ -696,6 +705,7 @@ func TestMKVHDRAndDolbyVisionMetadata(t *testing.T) {
 }
 
 func TestMKVNeedsExternalPlayerButPassesThroughToOne(t *testing.T) {
+	t.Parallel()
 	hevc := testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo())
 	trueHD := testMKVTrack(2, 2, "A_TRUEHD", nil)
 	for _, tc := range []struct {
@@ -740,6 +750,7 @@ func TestMKVNeedsExternalPlayerButPassesThroughToOne(t *testing.T) {
 }
 
 func TestMKVSelectKeepsDolbyAudioOverLaterAAC(t *testing.T) {
+	t.Parallel()
 	_, a, err := selectMKVTracks(parseMKVTracks(bytes.Join([][]byte{
 		testMKVTrack(1, 1, "V_MPEGH/ISO/HEVC", testHVCC(), testMKVVideo()),
 		testMKVTrack(2, 2, "A_EAC3", nil),
@@ -753,6 +764,10 @@ func TestMKVSelectKeepsDolbyAudioOverLaterAAC(t *testing.T) {
 // The dac3/dec3 built from a stream's first frame match what FFmpeg's MP4
 // muxer writes for the same stream.
 func TestMKVDolbyAudioConfigMatchesFFmpeg(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
@@ -792,6 +807,10 @@ func TestMKVDolbyAudioConfigMatchesFFmpeg(t *testing.T) {
 // Each segment's video ends where the next one's starts, open GOPs included:
 // their leading B-frames come before the keyframe a cue names.
 func TestMKVSegmentsTimelineIsContinuous(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")

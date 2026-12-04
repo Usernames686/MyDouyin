@@ -8,6 +8,7 @@ package sign
 import (
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
@@ -43,6 +44,7 @@ var (
 type Signer struct {
 	UserAgent   string
 	BrowserInfo string
+	mu          sync.Mutex
 	rng         *rand.Rand
 }
 
@@ -57,6 +59,8 @@ func (s *Signer) Sign(query, body string) string {
 }
 
 func (s *Signer) sign(query, body string, now int64) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	f := s.fields(query, body, now)
 
 	version := s.maskPair(1, 0, -1, -1)

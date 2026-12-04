@@ -7,6 +7,7 @@ keep_releases=${KEEP_RELEASES:-1}
 key_file=${MYGO_UPDATER_KEY_FILE:-$HOME/Library/Application Support/mygo/update-keys/MyDouyin/mygo-update.key}
 platforms=${PLATFORMS:-darwin/arm64,darwin/amd64,windows/amd64,linux/amd64}
 prune_only=0
+with_android_tv=0
 mygo_args=()
 
 die() { printf 'build-release: %s\n' "$*" >&2; exit 1; }
@@ -24,6 +25,7 @@ Options:
   --platform, -platform <list>  Target platforms (default: darwin/arm64,darwin/amd64,windows/amd64,linux/amd64)
   --keep <N>                    Number of release-* dirs to keep (default: 1;
                                 0 allowed only with --prune-only)
+  --with-android-tv             Build signed Android TV APKs in parallel into <output>/android-tv
   --prune-only                  Only prune build.noindex/release-* without building
   -h, --help                    Show this help
 EOF
@@ -35,6 +37,8 @@ while [[ $# -gt 0 ]]; do
       usage; exit 0 ;;
     --prune-only)
       prune_only=1 ;;
+    --with-android-tv)
+      with_android_tv=1 ;;
     --keep)
       [[ $# -ge 2 ]] || die "missing value for $1"
       keep_releases=$2; shift ;;
@@ -108,10 +112,12 @@ if [[ -z ${MYGO_UPDATER_PRIVATE_KEY:-} && -r $key_file ]]; then
 fi
 
 snapshot=$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-release-source.XXXXXX")
+tv_log=""
 mkdir -p "$build_root"
 output=""
 cleanup() {
   rm -rf "$snapshot"
+  [[ -n $tv_log ]] && rm -f "$tv_log"
   if [[ -n $output && ! -f "$output/SOURCE_COMMIT" ]]; then
     rm -rf "$output"
   fi
@@ -125,10 +131,26 @@ output=$(mktemp -d "$build_root/release-${version}-${short_commit}.XXXXXX")
 printf 'Building MyDouyin %s (%s) for %s\nOutput: %s\n' "$version" "$short_commit" "$platforms" "$output"
 # makensis aborts under the C locale when launched from GUI apps.
 export LC_ALL=en_US.UTF-8
-(
-  cd "$snapshot"
-  go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
-)
+if [[ $with_android_tv -eq 1 ]]; then
+  tv_log=$(mktemp "${TMPDIR:-/tmp}/mydouyin-tv-release.XXXXXX")
+  "$repo/scripts/build-android-tv.sh" release >"$tv_log" 2>&1 &
+  tv_pid=$!
+  desk_rc=0
+  (
+    cd "$snapshot"
+    go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
+  ) || desk_rc=$?
+  tv_rc=0
+  wait "$tv_pid" || tv_rc=$?
+  cat "$tv_log"
+  [[ $desk_rc -eq 0 && $tv_rc -eq 0 ]] || exit 1
+  "$repo/scripts/build-android-tv.sh" --skip-core --release-dir "$output" release
+else
+  (
+    cd "$snapshot"
+    go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
+  )
+fi
 
 printf '%s\n' "$commit" > "$output/SOURCE_COMMIT"
 prune_releases "$keep_releases" "$output"

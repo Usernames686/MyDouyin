@@ -5,6 +5,7 @@ package media
 import "testing"
 
 func TestEnvTruthy(t *testing.T) {
+	t.Parallel()
 	for _, v := range []string{"1", "true", "TRUE", "yes", "on", " 1 "} {
 		if !envTruthy(v) {
 			t.Fatalf("envTruthy(%q) = false, want true", v)

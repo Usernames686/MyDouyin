@@ -63,6 +63,7 @@ const (
 	actHGComments
 	actBoss
 	actNotInterested
+	actRecommend
 	actCount
 	actNone keyActionID = -1
 )
@@ -101,21 +102,28 @@ var keyActions = [actCount]keyAction{
 	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", key1(ui.KeyR), func(a *app, s *slot) {
 		a.sendVideoFeedback(s, feedbackNotInterested)
 	}},
+	actRecommend: {"recommend", scopeDouyinOnly, "推荐给朋友 / 取消推荐（抖音）", key1(ui.KeyP), func(a *app, s *slot) {
+		a.sendVideoFeedback(s, feedbackRecommend)
+	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
-		switch {
-		case s.v.Live != nil:
-		case a.sheet != nil:
+		if a.isTikTok() && s.v.Live == nil && a.sheet != nil {
 			a.sheet = nil
-		default:
-			a.comments(s)
+			return
 		}
+		a.toggleVideoSheet(s, sheetTabComments)
 	}},
 	actCollect: {"collect", scopeDouyin, "收藏", key1(ui.KeyC), func(a *app, s *slot) {
 		if s.v.Live == nil && !s.saving {
 			a.collect(s)
 		}
 	}},
-	actAuthor: {"author", scopeDouyin, "进入作者主页", key1(ui.KeyF), func(a *app, s *slot) { a.openAuthorHandle(a.cur(), s.v.Author, s.v.AuthorID, s.v.AuthorHandle) }},
+	actAuthor: {"author", scopeDouyin, "打开/关闭 TA的作品（TikTok：进入作者主页）", key1(ui.KeyF), func(a *app, s *slot) {
+		if a.isTikTok() || s.v.Live != nil {
+			a.openAuthorHandle(a.cur(), s.v.Author, s.v.AuthorID, s.v.AuthorHandle)
+			return
+		}
+		a.toggleVideoSheet(s, sheetTabAuthor)
+	}},
 	actFollow: {"follow", scopeDouyin, "关注/取消关注", key1(ui.KeyG), func(a *app, s *slot) {
 		a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 	}},
@@ -196,7 +204,7 @@ var keyGroups = []struct {
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集，刷剧里换一部或换一集）"},
 		{"?", "快捷键列表"},
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
-	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested}},
+	{"抖音 / TikTok", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
 		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6 / ⌘7", "Ctrl + 1 / 2 / 3 / 4 / 5 / 6 / 7"), "切换抖音 / 红果短剧 / TikTok / 哔哩哔哩 / YouTube / 人人视频 / MyTV"},
@@ -370,9 +378,12 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		}
 		b[id] = bind(combos)
 	}
-	// Existing custom bindings keep R when this action first becomes available.
-	if _, configured := overrides[keyActions[actNotInterested].id]; !configured && len(keyOwners(&b, actNotInterested, actNone, keyCombo{0, ui.KeyR})) > 0 {
-		b[actNotInterested] = bind([]keyCombo{})
+	// Existing custom bindings keep R or P when a new default overlaps them.
+	for _, id := range []keyActionID{actNotInterested, actRecommend} {
+		act := keyActions[id]
+		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
+			b[id] = bind([]keyCombo{})
+		}
 	}
 	return b
 }
@@ -634,7 +645,13 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	}
 	for id := range actCount {
 		run, in := keyActions[id].run, keyActions[id].scope
-		active := in == scopePlayer || in == scope || in == scopeDouyinOnly && a.canMarkNotInterested(s)
+		active := in == scopePlayer || in == scope
+		switch id {
+		case actNotInterested:
+			active = a.canMarkNotInterested(s)
+		case actRecommend:
+			active = a.canRecommend(s)
+		}
 		if run == nil || !active {
 			continue
 		}
@@ -838,10 +855,14 @@ func (a *app) indicatorElsewhere(c *ui.Context) {
 }
 
 // toggleTheater fills the window with the video (网页全屏), or not; out of
-// full screen either way.
+// full screen either way. MyYouTube opens its next video as this left it
+// (#130); Escape only leaves it.
 func (a *app) toggleTheater() {
 	if a.fullScreen() {
 		a.win.SetFullScreen(false)
 	}
 	a.theater = !a.theater || a.fullScreen()
+	if a.ytPlaying() {
+		a.ytTheater = a.theater
+	}
 }

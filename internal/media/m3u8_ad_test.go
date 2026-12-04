@@ -6,6 +6,7 @@ import (
 )
 
 func TestFilterM3U8Ads(t *testing.T) {
+	t.Parallel()
 	playlist := strings.Join([]string{
 		"#EXTM3U",
 		"#EXT-X-VERSION:3",

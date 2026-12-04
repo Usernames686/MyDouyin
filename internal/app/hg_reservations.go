@@ -61,6 +61,7 @@ func (a *app) hgToggleReservation(s hg.Series, season string) {
 	if h.res == nil || s.ID == "" {
 		return
 	}
+	h.resRev++
 	cloudRes := a.hgCloudReserved(s.ID)
 	if _, ok := h.res.Get(s.ID); ok {
 		if err := h.res.Unreserve(s.ID); err != nil {
@@ -120,6 +121,7 @@ func (a *app) hgApplyCloudOnlineReservations(h *hgApp, online []hg.CloudReservat
 			epCount = 1
 		}
 		e, newly, err := h.res.MarkOnline(r.Series.ID, epCount, now)
+		h.resRev++
 		if err != nil {
 			log.Printf("hongguo: reservations: %v", err)
 		}
@@ -167,6 +169,7 @@ func (a *app) hgSeenRelease(seriesID string) {
 	if a.hg == nil || a.hg.res == nil {
 		return
 	}
+	a.hg.resRev++
 	if err := a.hg.res.MarkSeenOnline(seriesID); err != nil {
 		log.Printf("hongguo: reservations: %v", err)
 	}
@@ -211,6 +214,7 @@ func (a *app) hgApplyReleaseCheck(h *hgApp, got []hg.Series, err error, manual b
 	var out []hg.ReservationEntry
 	for _, s := range got {
 		e, newly, err := h.res.MarkOnline(s.ID, s.EpisodeCount, h.resCheckedAt)
+		h.resRev++
 		if err != nil {
 			log.Printf("hongguo: reservations: %v", err)
 		}

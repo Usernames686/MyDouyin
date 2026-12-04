@@ -95,6 +95,10 @@ func muxFLVToTSFMP4(t *testing.T, flvData []byte) []byte {
 // (IMFSourceReader) that our generated MP3 fMP4 files decode both non-zero
 // float32 PCM audio and real video frames across FLV and MPEG-TS pipelines.
 func TestMP3FMP4MediaFoundationDecode(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	hevcMP3FLV := mixFLVVideoAudio(readFLVFixture(t, "hevc_aac.flv"), readFLVFixture(t, "avc_mp3.flv"))
 	hasHEVCDecoder := mfDecoderInstalled(mfVideoFormatHEVC)
 

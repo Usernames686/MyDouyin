@@ -2,6 +2,8 @@ package dev.margbug.mydouyin.tv.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -37,6 +40,9 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.InteractAction
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.KeyPhase
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 
@@ -49,6 +55,7 @@ fun DetailScreen(vm: AppViewModel, blocked: Boolean) {
     val ui = vm.detail ?: return
     val det = ui.load.valueOrNull
     val card = det?.card ?: ui.card
+    val isTv = LocalIsTv.current
     val play = remember { FocusRequester() }
     Box(Modifier.fillMaxSize().background(Color.Black).focusProperties { onEnter = { if (blocked) cancelFocusChange() } }) {
         Cover(LocalCoverUrl.current(card), Modifier.fillMaxWidth(0.62f).fillMaxHeight(0.75f).align(Alignment.TopEnd), alpha = 0.5f)
@@ -56,10 +63,14 @@ fun DetailScreen(vm: AppViewModel, blocked: Boolean) {
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.45f to Color.Transparent, 0.8f to Color.Black)))
         CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
             LazyColumn(
-                Modifier.fillMaxSize().padding(start = TvDims.overscanH + 24.dp, end = TvDims.overscanH),
-                contentPadding = PaddingValues(top = TvDims.overscanV + 24.dp, bottom = 120.dp),
+                modifier = if (isTv) Modifier.fillMaxSize().padding(start = TvDims.overscanH + 24.dp, end = TvDims.overscanH)
+                else Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = if (isTv) TvDims.overscanV + 24.dp else 8.dp, bottom = if (isTv) 120.dp else 20.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
+                if (!isTv) item("back") {
+                    PillButton("返回", { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }, leading = "‹")
+                }
                 item("head") {
                     Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(card.title, style = MaterialTheme.typography.displaySmall, color = TvColors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -86,7 +97,7 @@ fun DetailScreen(vm: AppViewModel, blocked: Boolean) {
             }
         }
     }
-    LaunchedEffect(det != null) {
+    if (isTv) LaunchedEffect(det != null) {
         if (det != null) {
             withFrameNanos { }
             runCatching { play.requestFocus() }
@@ -99,7 +110,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(vm: AppVie
     val episodes = route?.episodes.orEmpty()
     val resumeEp = episodes.firstOrNull { it.index == det.resumeEpisodeIndex }
     item("actions") {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.focusRestorer()) {
+        val modifier = if (LocalIsTv.current) Modifier.focusRestorer() else Modifier.horizontalScroll(rememberScrollState())
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = modifier) {
             val canResume = det.resumePositionSec > 0 && resumeEp != null
             PillButton(
                 if (canResume) "继续播放 ${resumeEp.title.ifEmpty { "第${resumeEp.index + 1}集" }} ${formatTime(det.resumePositionSec.toLong())}" else "播放",

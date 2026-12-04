@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	mp4SplitVideo = "video-only.mp4"
-	mp4SplitAudio = "audio-source.mp4"
-	mp4SplitBlock = 2 << 20
-	mp4SplitKeep  = 8 // blocks held, 16 MiB, so a file of any size splits (#78)
+	mp4SplitVideo   = "video-only.mp4"
+	mp4SplitAudio   = "audio-source.mp4"
+	mp4SplitBlock   = 2 << 20
+	mp4SplitKeep    = 8 // blocks held, 16 MiB, so a file of any size splits (#78)
+	mp4SplitMaxHead = 2 << 20
 )
 
 // mp4Split holds one copy of the compressed bytes for both Media Foundation
@@ -39,8 +40,47 @@ type mp4Split struct {
 }
 
 type mp4Block struct {
-	ready chan struct{}
-	data  []byte
+	mu        sync.Mutex
+	data      []byte
+	available int           // published prefix, immutable once a reader can see it
+	changed   chan struct{} // nil when the fetch has finished
+}
+
+func (b *mp4Block) bytesAt(ctx context.Context, offset int) []byte {
+	for {
+		b.mu.Lock()
+		n, changed := b.available, b.changed
+		b.mu.Unlock()
+		if offset < n {
+			return b.data[offset:n:n]
+		}
+		if changed == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-changed:
+		}
+	}
+}
+
+// fill publishes samples to both native readers as the CDN sends them.
+// A short preflight response can be continued at exactly the last byte read.
+func (b *mp4Block) fill(body io.Reader, offset int) (int, error) {
+	for offset < len(b.data) {
+		n, err := io.ReadFull(body, b.data[offset:min(offset+(32<<10), len(b.data))])
+		offset += n
+		b.mu.Lock()
+		b.available = offset
+		close(b.changed)
+		b.changed = make(chan struct{})
+		b.mu.Unlock()
+		if err != nil {
+			return offset, err
+		}
+	}
+	return offset, nil
 }
 
 func newMP4Split(r *proxyRoute) *mp4Split {
@@ -60,7 +100,7 @@ func newMP4Split(r *proxyRoute) *mp4Split {
 // Only fast-start, non-fragmented files with one video and one AAC track
 // are split. The original head and the offsets of all MP4 samples stay valid.
 func mp4AudioTrackPatch(head []byte, total uint64) (bytePatch, bool) {
-	moov := mp4ProgressiveMoov(head, total)
+	moov, _ := mp4ProgressiveMoov(head, total, nil)
 	children, err := parseBoxes(moov.payload(head, 0), moov.payloadOffset())
 	if err != nil {
 		return bytePatch{}, false
@@ -106,28 +146,46 @@ func mp4AudioTrackPatch(head []byte, total uint64) (bytePatch, bool) {
 	return bytePatch{offset: sound.offset + 4, data: []byte("free")}, true
 }
 
-func mp4ProgressiveMoov(head []byte, total uint64) mp4Box {
+// mp4ProgressiveMoov finds a moov before mdat. During preflight rest starts
+// just after head, allowing a larger index to be read on the same response.
+func mp4ProgressiveMoov(head []byte, total uint64, rest io.Reader) (mp4Box, []byte) {
+	ensure := func(end uint64) bool {
+		if end <= uint64(len(head)) {
+			return true
+		}
+		if rest == nil || end > min(total, mp4SplitMaxHead) {
+			return false
+		}
+		start := len(head)
+		head = append(head, make([]byte, int(end)-start)...)
+		n, err := io.ReadFull(rest, head[start:])
+		head = head[:start+n]
+		return err == nil
+	}
 	var moov mp4Box
-	for at := uint64(0); at+8 <= uint64(len(head)); {
+	for at := uint64(0); ensure(at + 8); {
 		box, err := parseBoxHeader(head[at:], at, total)
-		if err != nil || at == 0 && box.typ != fourCC("ftyp") {
+		if err == io.ErrUnexpectedEOF && ensure(min(at+32, total)) {
+			box, err = parseBoxHeader(head[at:], at, total)
+		}
+		if err != nil || at == 0 && box.typ != fourCC("ftyp") || box.typ == fourCC("moof") {
 			break
 		}
-		if box.typ == fourCC("mdat") {
-			return moov
-		}
-		if box.end() > uint64(len(head)) || box.typ == fourCC("moof") {
-			break
-		}
-		if box.typ == fourCC("moov") {
+		switch box.typ {
+		case fourCC("mdat"):
+			return moov, head
+		case fourCC("moov"):
 			if moov.size != 0 {
-				break
+				return mp4Box{}, head
 			}
 			moov = box
 		}
+		if moov.size == 0 && box.end() > uint64(len(head)) {
+			break
+		}
 		at = box.end()
 	}
-	return mp4Box{}
+	return mp4Box{}, head
 }
 
 func mp4Child(head []byte, parent mp4Box, typ [4]byte) mp4Box {
@@ -245,12 +303,16 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 	for start <= end && ctx.Err() == nil {
 		index := (start - headLen) / mp4SplitBlock
 		from := headLen + index*mp4SplitBlock
-		data := s.block(ctx, index, from, min(from+mp4SplitBlock, total)-1)
+		block := s.block(index, from, min(from+mp4SplitBlock, total)-1)
+		if block == nil {
+			break
+		}
+		data := block.bytesAt(ctx, int(start-from))
 		if len(data) == 0 {
 			break
 		}
-		to := min(end+1, from+int64(len(data)))
-		if _, err := w.Write(data[start-from : to-from]); err != nil {
+		to := min(end+1, start+int64(len(data)))
+		if _, err := w.Write(data[:to-start]); err != nil {
 			break
 		}
 		start = to
@@ -258,11 +320,11 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 	return true
 }
 
-func (s *mp4Split) block(ctx context.Context, index, from, end int64) []byte {
+func (s *mp4Split) block(index, from, end int64) *mp4Block {
 	s.mu.Lock()
 	block := s.blocks[index]
 	if block == nil && !s.failed.Load() {
-		block = &mp4Block{ready: make(chan struct{})}
+		block = &mp4Block{data: make([]byte, end-from+1), changed: make(chan struct{})}
 		s.blocks[index] = block
 		go s.fetchBlock(block, from, end)
 	}
@@ -274,31 +336,42 @@ func (s *mp4Split) block(ctx context.Context, index, from, end int64) []byte {
 		}
 	}
 	s.mu.Unlock()
-	if block == nil {
-		return nil
-	}
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-block.ready:
-		return block.data
-	}
+	return block
 }
 
 func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
-	defer close(block.ready)
-	data, err := s.route.fetchMP4Range(from, end)
+	defer func() {
+		block.mu.Lock()
+		close(block.changed)
+		block.changed = nil
+		block.mu.Unlock()
+	}()
+	offset := 0
+	if from == int64(len(s.route.headData)) {
+		if rest := s.route.takeHeadRest(); rest != nil {
+			timer := time.AfterFunc(15*time.Second, func() { rest.Close() })
+			offset, _ = block.fill(rest, 0)
+			timer.Stop()
+			rest.Close()
+			if offset == len(block.data) {
+				return
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(s.route.ctx, 15*time.Second)
+	defer cancel()
+	body, err := s.route.openMP4Range(ctx, from+int64(offset), end)
+	if err == nil {
+		_, err = block.fill(body, offset)
+		body.Close()
+	}
 	if err != nil {
 		s.failed.Store(true)
 		VideoDiagf("split MP4 range: %v", err)
-		return
 	}
-	block.data = data
 }
 
-func (r *proxyRoute) fetchMP4Range(from, end int64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
-	defer cancel()
+func (r *proxyRoute) openMP4Range(ctx context.Context, from, end int64) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.source, nil)
 	if err != nil {
 		return nil, err
@@ -315,12 +388,10 @@ func (r *proxyRoute) fetchMP4Range(from, end int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 	want := fmt.Sprintf("bytes %d-%d/%d", from, end, r.headTotal)
 	if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Range") != want || resp.Header.Get("Content-Encoding") != "" {
+		resp.Body.Close()
 		return nil, fmt.Errorf("media: expected %s, got HTTP %d %q", want, resp.StatusCode, resp.Header.Get("Content-Range"))
 	}
-	data := make([]byte, end-from+1)
-	_, err = io.ReadFull(resp.Body, data)
-	return data, err
+	return resp.Body, nil
 }

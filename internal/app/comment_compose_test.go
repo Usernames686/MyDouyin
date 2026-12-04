@@ -41,6 +41,7 @@ func drainPosted(t *testing.T, ch chan func()) {
 }
 
 func TestCommentComposeEmojiAndReplyFlow(t *testing.T) {
+	t.Parallel()
 	var sent []dy.PublishCommentReq
 	a := withRoots(&app{
 		pages:    []*page{stub("推荐", 3)},
@@ -139,6 +140,7 @@ func TestCommentComposeEmojiAndReplyFlow(t *testing.T) {
 }
 
 func TestCommentComposeImageUploadAndErrorRetention(t *testing.T) {
+	t.Parallel()
 	pngBytes := samplePNG(t, 400, 300)
 	var uploadedName, uploadedUID string
 	var publishedReq dy.PublishCommentReq
@@ -205,6 +207,7 @@ func TestCommentComposeImageUploadAndErrorRetention(t *testing.T) {
 }
 
 func TestPrepareCommentImageReencodesGIFToJPEG(t *testing.T) {
+	t.Parallel()
 	palImg := image.NewPaletted(image.Rect(0, 0, 64, 48), color.Palette{color.Black, color.White})
 	var buf bytes.Buffer
 	if err := gif.Encode(&buf, palImg, nil); err != nil {
@@ -220,6 +223,7 @@ func TestPrepareCommentImageReencodesGIFToJPEG(t *testing.T) {
 }
 
 func TestCommentComposerAlignmentAndEmojiPopoverBounds(t *testing.T) {
+	t.Parallel()
 	picBytes := samplePNG(t, 480, 320)
 	emojiBytes := samplePNG(t, 48, 48)
 	done := make(chan func(), 16)

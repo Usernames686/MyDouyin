@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"github.com/egoist/mygo/ui"
 )
 
 func makeJPEG(w, h int) []byte {
@@ -71,7 +72,7 @@ func makePerfDanmaku(n int) []dy.Danmaku {
 	for i := range n {
 		out[i] = dy.Danmaku{
 			At:   time.Duration(i*150) * time.Millisecond,
-			Text: fmt.Sprintf("前方高能弹幕第 %d 条 [捂脸] 哈哈哈", i),
+			Text: fmt.Sprintf("弹幕 %d [捂脸] 哈哈", i),
 		}
 	}
 	return out
@@ -113,49 +114,65 @@ func BenchmarkViewFrames(b *testing.B) {
 		}
 	})
 
-	b.Run("StageDanmaku30", func(b *testing.B) {
+	benchDanmaku := func(b *testing.B, comments int, rebuild bool) {
 		p := stub("推荐", 1)
-		p.list[0].v = dy.Video{ID: "v1", Author: "作者", Desc: "测试视频", Duration: time.Minute, Likes: 100, Comments: 200}
-		p.list[0].danmaku = makePerfDanmaku(40)
-		p.list[0].resume = 5 * time.Second
-		a := withRoots(&app{pages: []*page{p}})
+		s := p.list[0]
+		s.v = dy.Video{ID: "v1", Author: "作者", Desc: "测试视频", Duration: time.Minute, Likes: 100, Comments: comments * 10}
+		s.vp = &fakeHGVideoPlayer{playing: !rebuild, dur: s.v.Duration}
+		s.danmaku = makePerfDanmaku(40)
+		s.resume = 4500 * time.Millisecond
+		if comments > 0 {
+			s.comments = makePerfComments(comments, 5)
+		}
+		a := withRoots(&app{pages: []*page{p}, sheet: s.comments, paused: rebuild})
 		setupImages(a)
-		tt := newTester(a)
-		tt.Frame()
+		start := time.Unix(1700000000, 0)
+		a.now = func() time.Time { return start }
+		builds := 0
+		tt := ui.NewTesterWith(func(c *ui.Context) {
+			builds++
+			a.view(c)
+		}, 1100, 760, ui.TesterOptions{Now: start})
+		a.now = tt.Now
+		const refresh = time.Second / 60
+		// Warm the sprites through the entire sample window before timing.
+		step := func(i int) {
+			s.resume = 4500*time.Millisecond + time.Duration(i%30)*refresh
+			if rebuild {
+				// Give each rebuild its own paint timestamp without firing refresh timers.
+				tt.Advance(time.Nanosecond)
+				tt.Frame()
+			} else {
+				tt.Advance(refresh)
+			}
+		}
+		warmFrames := 32
+		if !rebuild {
+			// Let the stage controls auto-hide and finish their 200 ms fade.
+			warmFrames = 1 + int((controlsHideAfter+250*time.Millisecond)/refresh)
+		}
+		for i := range warmFrames {
+			step(i)
+		}
+		before := builds
+		sprites := a.dmSprites.seq
 		b.ResetTimer()
 		b.ReportAllocs()
-		for range b.N {
-			p.list[0].resume += 16 * time.Millisecond
-			if p.list[0].resume > 7*time.Second {
-				p.list[0].resume = 4 * time.Second
-			}
-			tt.Advance(16 * time.Millisecond)
-			tt.Frame()
+		for i := range b.N {
+			step(i)
 		}
-	})
-
-	b.Run("StageDanmaku30_Comments60", func(b *testing.B) {
-		p := stub("推荐", 1)
-		p.list[0].v = dy.Video{ID: "v1", Author: "作者", Desc: "测试视频", Duration: time.Minute, Likes: 100, Comments: 600}
-		p.list[0].danmaku = makePerfDanmaku(40)
-		p.list[0].resume = 5 * time.Second
-		sh := makePerfComments(60, 5)
-		p.list[0].comments = sh
-		a := withRoots(&app{pages: []*page{p}, sheet: sh})
-		setupImages(a)
-		tt := newTester(a)
-		tt.Frame()
-		b.ResetTimer()
-		b.ReportAllocs()
-		for range b.N {
-			p.list[0].resume += 16 * time.Millisecond
-			if p.list[0].resume > 7*time.Second {
-				p.list[0].resume = 4 * time.Second
-			}
-			tt.Advance(16 * time.Millisecond)
-			tt.Frame()
+		b.StopTimer()
+		buildsPerOp := float64(builds-before) / float64(b.N)
+		spritesPerOp := float64(a.dmSprites.seq-sprites) / float64(b.N)
+		if spritesPerOp < 25 || spritesPerOp > 40 || rebuild && buildsPerOp != 1 || !rebuild && builds-before > 1+b.N/30 {
+			b.Fatalf("unexpected workload: %.2f view builds/op, %.2f sprite draws/op", buildsPerOp, spritesPerOp)
 		}
-	})
+		b.ReportMetric(buildsPerOp, "view-builds/op")
+		b.ReportMetric(spritesPerOp, "sprite-draws/op")
+	}
+	b.Run("StageDanmaku30", func(b *testing.B) { benchDanmaku(b, 0, false) })
+	b.Run("StageDanmaku30_Comments60", func(b *testing.B) { benchDanmaku(b, 60, false) })
+	b.Run("StageDanmaku30_Comments60_Rebuild", func(b *testing.B) { benchDanmaku(b, 60, true) })
 
 	b.Run("StageComments200", func(b *testing.B) {
 		p := stub("推荐", 1)
@@ -200,6 +217,7 @@ func BenchmarkViewFrames(b *testing.B) {
 }
 
 func TestImageRetentionInGridAndComments(t *testing.T) {
+	t.Parallel()
 	coverJPEG := makeJPEG(1280, 720)
 	avatarJPEG := makeJPEG(100, 100)
 	done := make(chan func(), 4096)
@@ -246,4 +264,3 @@ func TestImageRetentionInGridAndComments(t *testing.T) {
 		t.Fatalf("grid retained %.1f MiB pixels, exceeds budget %.1f MiB", float64(a.img.bytes)/(1<<20), float64(pictureBudget)/(1<<20))
 	}
 }
-

@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"douyin/internal/companion"
+	"douyin/internal/hub"
 )
 
 // companionState is the TV's side of the desktop companion: the client, its
@@ -136,11 +138,8 @@ func (s *companionState) syncHistory(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, it := range merged {
-		if !it.WatchedAt.IsZero() {
-			s.c.env.hub.Record(it)
-		}
-	}
+	items := slices.DeleteFunc(merged, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
+	s.c.env.hub.RecordBatch(items)
 	return len(merged), nil
 }
 

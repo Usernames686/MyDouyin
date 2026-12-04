@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,10 @@ type Store struct {
 	state     State
 	history   []HistoryEntry
 	favorites []FavoriteEntry
+
+	historyWriteMu sync.Mutex
+	historyTimer   *time.Timer
+	historyDirty   bool
 }
 
 // NewStore loads any existing files from profileDir; missing or corrupt files
@@ -288,43 +293,81 @@ func (s *Store) History() []HistoryEntry {
 }
 
 // SaveHistory moves the entry for (SiteKey, VodID) to the front, keeping 200.
+// The checkpoint is available immediately. Flush waits for disk persistence.
 func (s *Store) SaveHistory(e HistoryEntry) error {
 	if e.UpdatedAt.IsZero() {
 		e.UpdatedAt = time.Now()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := itemKey(e.SiteKey, e.VodID)
-	out := make([]HistoryEntry, 0, len(s.history)+1)
-	out = append(out, e)
-	for _, h := range s.history {
-		if itemKey(h.SiteKey, h.VodID) != key && len(out) < maxHistory {
-			out = append(out, h)
+	i := slices.IndexFunc(s.history, func(h HistoryEntry) bool {
+		return h.SiteKey == e.SiteKey && h.VodID == e.VodID
+	})
+	if i < 0 {
+		if len(s.history) < maxHistory {
+			s.history = append(s.history, HistoryEntry{})
+		}
+		i = min(len(s.history), maxHistory) - 1
+	}
+	copy(s.history[1:i+1], s.history[:i])
+	s.history[0] = e
+	if len(s.history) > maxHistory {
+		s.history = slices.Delete(s.history, maxHistory, len(s.history))
+	}
+	if s.dir != "" {
+		s.historyDirty = true
+		if s.historyTimer == nil {
+			var timer *time.Timer
+			timer = time.AfterFunc(1500*time.Millisecond, func() { _ = s.writeHistory(timer) })
+			s.historyTimer = timer
 		}
 	}
-	s.history = out
-	return s.write(historyFile, s.history)
+	return nil
 }
 
 func (s *Store) RemoveHistory(siteKey, vodID string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := itemKey(siteKey, vodID)
-	out := s.history[:0:0]
-	for _, h := range s.history {
-		if itemKey(h.SiteKey, h.VodID) != key {
-			out = append(out, h)
-		}
-	}
-	s.history = out
-	return s.write(historyFile, s.history)
+	s.history = slices.DeleteFunc(s.history, func(h HistoryEntry) bool {
+		return h.SiteKey == siteKey && h.VodID == vodID
+	})
+	s.historyDirty = true
+	s.mu.Unlock()
+	return s.writeHistory(nil)
 }
 
 func (s *Store) ClearHistory() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.history = nil
-	return s.write(historyFile, []HistoryEntry{})
+	s.history = []HistoryEntry{}
+	s.historyDirty = true
+	s.mu.Unlock()
+	return s.writeHistory(nil)
+}
+
+func (s *Store) writeHistory(timer *time.Timer) error {
+	if s.dir == "" {
+		return nil
+	}
+	s.historyWriteMu.Lock()
+	defer s.historyWriteMu.Unlock()
+	s.mu.Lock()
+	if timer != nil && timer != s.historyTimer || !s.historyDirty {
+		s.mu.Unlock()
+		return nil
+	}
+	if s.historyTimer != nil {
+		s.historyTimer.Stop()
+		s.historyTimer = nil
+	}
+	history := slices.Clone(s.history)
+	s.historyDirty = false
+	s.mu.Unlock()
+	if err := s.write(historyFile, history); err != nil {
+		s.mu.Lock()
+		s.historyDirty = true
+		s.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 func (s *Store) LookupHistory(siteKey, vodID string) (HistoryEntry, bool) {
@@ -383,18 +426,15 @@ func (s *Store) IsFavorite(siteKey, vodID string) bool {
 	return false
 }
 
-// Flush rewrites all three files.
+// Flush writes pending history and persists state and favorites.
 func (s *Store) Flush() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return errors.Join(
-		s.write(stateFile, s.state),
-		s.write(historyFile, s.history),
-		s.write(favoritesFile, s.favorites),
-	)
+	err := errors.Join(s.write(stateFile, s.state), s.write(favoritesFile, s.favorites))
+	s.mu.Unlock()
+	return errors.Join(err, s.writeHistory(nil))
 }
 
-// write atomically replaces name in the profile dir; callers hold s.mu.
+// write atomically replaces name in the profile dir. Callers serialize writes to name.
 func (s *Store) write(name string, v any) error {
 	if s.dir == "" {
 		return nil

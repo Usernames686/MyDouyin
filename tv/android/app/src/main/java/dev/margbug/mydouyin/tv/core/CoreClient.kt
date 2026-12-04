@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.tv.core
 
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CompletableDeferred
@@ -12,6 +13,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.serializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -30,6 +32,9 @@ import okhttp3.WebSocketListener
 class CoreException(val status: Int, val detail: ErrorDetail) :
     IOException(detail.message.ifEmpty { "HTTP $status" })
 
+@Serializable
+internal class WebAuthCookie(val name: String, val value: String)
+
 /**
  * Typed client for the Go core's loopback API (docs/tv-core-contract.md §6).
  * Every `/api/v1` request carries `Authorization: Bearer <token>`.
@@ -41,8 +46,12 @@ class CoreClient(
 ) {
     private val api: HttpUrl = endpoint.apiBaseUrl.trimEnd('/').toHttpUrl()
 
-    /** OkHttp client that signs every request to the core's own host:port. */
+    /**
+     * OkHttp client that signs every request to the core's own host:port. It only talks to the core on
+     * loopback, so it skips the system proxy (a Wi-Fi or VPN proxy cannot reach this device's 127.0.0.1).
+     */
     val http: OkHttpClient = http.newBuilder()
+        .proxy(Proxy.NO_PROXY)
         .addInterceptor { chain ->
             val req = chain.request()
             if (isCoreUrl(req.url) && req.header("Authorization") == null) {
@@ -52,6 +61,10 @@ class CoreClient(
             }
         }
         .build()
+
+    private val authImportHttp by lazy {
+        this.http.newBuilder().followRedirects(false).build()
+    }
 
     fun isCoreUrl(url: HttpUrl): Boolean = url.host == api.host && url.port == api.port
 
@@ -148,6 +161,12 @@ class CoreClient(
     suspend fun qrStart(mode: Mode): QrStart = post(v1("auth", mode.id, "qr", "start"), emptyMap<String, String>())
     suspend fun qrPoll(mode: Mode, sessionId: String): QrPoll =
         get(v1("auth", mode.id, "qr", "poll").addQueryParameter("sessionId", sessionId))
+
+    internal suspend fun importAuth(mode: Mode, cookies: List<WebAuthCookie>): AuthModeStatus {
+        val url = v1("auth", mode.id, "import").build()
+        return decode(AuthModeStatus.serializer(), execute("POST", url, json(cookies), authImportHttp))
+    }
+
     suspend fun logout(mode: Mode) { post<Map<String, String>, Unit>(v1("auth", mode.id, "logout"), emptyMap()) }
 
     // --- settings & native ---
@@ -232,10 +251,10 @@ class CoreClient(
 
     private suspend fun text(url: HttpUrl): String = execute("GET", url, null)
 
-    private suspend fun execute(method: String, url: HttpUrl, body: RequestBody?): String {
+    private suspend fun execute(method: String, url: HttpUrl, body: RequestBody?, transport: OkHttpClient = http): String {
         val request = Request.Builder().url(url).method(method, body ?: if (method == "GET") null else EMPTY).build()
         return withContext(Dispatchers.IO) {
-            http.newCall(request).await().use { response ->
+            transport.newCall(request).await().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val detail = runCatching { CoreJson.decodeFromString(ErrorBody.serializer(), text).error }

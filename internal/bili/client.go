@@ -83,6 +83,7 @@ func New(cfg Config) *Client {
 				Timeout:   10 * time.Second,
 				KeepAlive: 30 * time.Second,
 			}).DialContext,
+			ForceAttemptHTTP2:     true,
 			ResponseHeaderTimeout: 15 * time.Second,
 			MaxIdleConns:          32,
 			MaxIdleConnsPerHost:   16,
@@ -1397,17 +1398,7 @@ func (c *Client) Danmaku(ctx context.Context, cid int64, duration time.Duration)
 			case <-ctx.Done():
 				return
 			}
-			u := fmt.Sprintf("%s/x/v2/dm/web/seg.so?type=1&oid=%d&segment_index=%d", c.baseURL, cid, idx)
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-			if err != nil {
-				return
-			}
-			req.Header.Set("User-Agent", DefaultUA)
-			req.Header.Set("Referer", defaultReferer)
-			if cookie != "" {
-				req.Header.Set("Cookie", cookie)
-			}
-			resp, err := c.http.Do(req)
+			resp, err := c.requestDanmakuSegment(ctx, cid, idx, cookie)
 			if err != nil {
 				errMu.Lock()
 				if firstErr == nil {
@@ -1416,12 +1407,7 @@ func (c *Client) Danmaku(ctx context.Context, cid int64, duration time.Duration)
 				errMu.Unlock()
 				return
 			}
-			body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxSegBodyBytes))
-			resp.Body.Close()
-			if rerr != nil || resp.StatusCode != http.StatusOK {
-				return
-			}
-			results[i] = ParseDanmakuSeg(body, dmMaxPerSegment)
+			results[i], _ = decodeDanmakuSegment(resp)
 		}()
 	}
 	wg.Wait()
@@ -1441,6 +1427,49 @@ func (c *Client) Danmaku(ctx context.Context, cid int64, duration time.Duration)
 		return merged[i].At < merged[j].At
 	})
 	return merged, nil
+}
+
+// DanmakuSegment reads one 1-based six-minute segment of a video.
+func (c *Client) DanmakuSegment(ctx context.Context, cid int64, index int) ([]Danmaku, error) {
+	if cid <= 0 || index < 1 || index > dmMaxSegments {
+		return nil, nil
+	}
+	resp, err := c.requestDanmakuSegment(ctx, cid, index, c.cookieHeader(ctx))
+	if err != nil {
+		return nil, err
+	}
+	items, err := decodeDanmakuSegment(resp)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].At < items[j].At })
+	return items, nil
+}
+
+func (c *Client) requestDanmakuSegment(ctx context.Context, cid int64, index int, cookie string) (*http.Response, error) {
+	u := fmt.Sprintf("%s/x/v2/dm/web/seg.so?type=1&oid=%d&segment_index=%d", c.baseURL, cid, index)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", DefaultUA)
+	req.Header.Set("Referer", defaultReferer)
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	return c.http.Do(req)
+}
+
+func decodeDanmakuSegment(resp *http.Response) ([]Danmaku, error) {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSegBodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("bili: danmaku HTTP %d", resp.StatusCode)
+	}
+	return ParseDanmakuSeg(body, dmMaxPerSegment), nil
 }
 
 // Comments fetches read-only video comments via /x/v2/reply/wbi/main.

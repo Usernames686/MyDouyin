@@ -208,7 +208,7 @@ func (a *app) biliLoadDynamic(reset bool) {
 }
 
 func (a *app) biliLoginRequiredCard(c *ui.Context, key, title, subtitle string) {
-	ui.Column(c.Key("bili-need-login:"+key)).Grow(1).Center().Padding(32).Gap(12).Children(func() {
+	ui.Column(c.Key("bili-need-login:" + key)).Grow(1).Center().Padding(32).Gap(12).Children(func() {
 		if biliLogo != nil {
 			ui.Image(c, biliLogo).Size(44, 44).Radius(12).Fit(ui.Cover)
 		}

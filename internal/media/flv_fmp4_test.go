@@ -286,6 +286,10 @@ func (w *liveWatch) video(t *testing.T) (run videoRun, audio []int64) {
 // starts at the newest keyframe once the CDN's GOP cache ran out, and the
 // playlists then slide over fragWindow fragments.
 func TestLiveFLVFragments(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name, fourCC, config string
 		file                 []byte
@@ -411,6 +415,10 @@ func abs64(v int64) int64 {
 // first, frames already out, which are left out; the timeline goes on after
 // a discontinuity, as the stream's clock does.
 func TestLiveFLVReconnect(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	file := readFLVFixture(t, "avc_aac.flv")
 	w := watchLive(t, file, func(w *liveWatch) bool {
 		run, _ := w.video(t)
@@ -446,6 +454,10 @@ func TestLiveFLVReconnect(t *testing.T) {
 // Late-arriving audio (past the initial 1 s probe window) switches to a new
 // init.mp4 with audio rather than staying silent for the whole session.
 func TestLiveFLVLateAudio(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	file := readFLVFixture(t, "avc_mp3.flv")
 	head, tags := flvTags(file)
 	var late []byte
@@ -469,6 +481,7 @@ func TestLiveFLVLateAudio(t *testing.T) {
 }
 
 func TestParseMP3FrameHeader(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		hdr      []byte

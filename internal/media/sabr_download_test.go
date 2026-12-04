@@ -19,6 +19,7 @@ import (
 // duration, and has a fragment for each video segment (#58), in H.264 and in
 // AV1, which 2K and 4K come in.
 func TestDownloadSABR(t *testing.T) {
+	t.Parallel()
 	for _, codec := range []string{"avc1", "av01"} {
 		t.Run(codec, func(t *testing.T) { testDownloadSABR(t, codec) })
 	}
@@ -85,6 +86,7 @@ func testDownloadSABR(t *testing.T, codec string) {
 // Windows plays AV1, which MPEG-TS cannot carry, as one fMP4 stream of both
 // tracks: an init and a fragment for each video segment.
 func TestSABRProxyMuxedFMP4(t *testing.T) {
+	t.Parallel()
 	vInit, aInit, vSegs, aSegs := makeSynthSABRMedia()
 	vInit = bytes.Replace(vInit, []byte("avc1"), []byte("av01"), 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

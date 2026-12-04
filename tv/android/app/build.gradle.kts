@@ -14,15 +14,14 @@ val keystore = Properties().apply {
 
 android {
     namespace = "dev.margbug.mydouyin.tv"
-    // Contract §2 says compileSdk 35, but Compose 1.13 / Media3 1.11 / Coil 3.6 refuse to build
-    // below 36. compileSdk only changes which APIs compile; runtime behaviour follows targetSdk 35.
+    // AndroidX dependencies require a newer compile SDK than targetSdk 35.
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
 
     defaultConfig {
         applicationId = "dev.margbug.mydouyin.tv"
-        minSdk = 24
+        minSdk = 23
         targetSdk = 35
         // The desktop app's version (mygo.json), so a release names both alike:
         // 0.2.73 is versionCode 273 (major*10000 + minor*100 + patch).
@@ -85,7 +84,7 @@ android {
 }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material:material-icons-extended")
@@ -98,6 +97,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

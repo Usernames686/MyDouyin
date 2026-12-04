@@ -141,6 +141,7 @@ func TestSearchOnlineSubtitlesFallsBackToSubf2m(t *testing.T) {
 }
 
 func TestPickSubf2mSlugMatchesSeason(t *testing.T) {
+	t.Parallel()
 	page := `<a href="/subtitles/breaking-bad-fifth-season">Breaking Bad - Fifth Season   (2012) </a>
 <a href="/subtitles/breaking-bad-the-movie-2017">Breaking Bad The Movie (2017)  (2017) </a>
 <a href="/subtitles/breaking-bad-Third-season">Breaking Bad - Third Season  (2010) </a>`
@@ -155,6 +156,7 @@ func TestPickSubf2mSlugMatchesSeason(t *testing.T) {
 // subf2m serves subtitles as ZIP archives holding several languages; the
 // simplified Chinese entry is picked and GB18030 text decoded.
 func TestFetchSubtitleUnzipsSimplifiedChinese(t *testing.T) {
+	t.Parallel()
 	gb, err := simplifiedchinese.GB18030.NewEncoder().String("1\r\n00:00:01,000 --> 00:00:02,500\r\n总是有人问我\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n<i>泰勒</i>\r\n")
 	if err != nil {
 		t.Fatal(err)

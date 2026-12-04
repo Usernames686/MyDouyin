@@ -256,6 +256,7 @@ func measureLiveEdge(t *testing.T, s *liveEdgeServer, phase float64, d time.Dura
 // brings it nearer; a HOLD-BACK under three target durations fails the item.
 // Opt-in, as it plays each room for 25 s: DY_TEST_LIVE_EDGE=1.
 func TestLiveEdgeLag(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("DY_TEST_LIVE_EDGE") == "" {
 		t.Skip("DY_TEST_LIVE_EDGE not set")
 	}

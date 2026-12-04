@@ -9,7 +9,7 @@
 #
 # Environment: GO (default: go on PATH, else ~/.local/bin/go), ANDROID_NDK_HOME
 # (default: the newest NDK under $ANDROID_HOME/ndk or
-# /opt/homebrew/share/android-commandlinetools/ndk), ANDROID_API (default 24).
+# /opt/homebrew/share/android-commandlinetools/ndk), ANDROID_API (default 23).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,7 +42,7 @@ if [[ -z "${ANDROID_NDK_HOME:-}" ]]; then
 	done
 fi
 [[ -d "${ANDROID_NDK_HOME:-}" ]] || { echo "Android NDK not found (set ANDROID_NDK_HOME)" >&2; exit 1; }
-API="${ANDROID_API:-24}"
+API="${ANDROID_API:-23}"
 
 case "$(uname -s)" in
 Darwin) HOST=darwin-x86_64 ;; # the NDK ships one universal macOS toolchain
@@ -101,6 +101,26 @@ build() {
 	fi
 }
 
+if [[ ${#ABIS[@]} -le 1 ]]; then
+	for abi in "${ABIS[@]}"; do
+		build "$abi"
+	done
+	exit 0
+fi
+
+log_dir="$(mktemp -d "${TMPDIR:-/tmp}/mydouyin-tvcore-logs.XXXXXX")"
+trap 'rm -rf "$log_dir"' EXIT
+pids=()
 for abi in "${ABIS[@]}"; do
-	build "$abi"
+	build "$abi" >"$log_dir/$abi.log" 2>&1 &
+	pids+=("$!")
 done
+
+rc=0
+for i in "${!ABIS[@]}"; do
+	if ! wait "${pids[$i]}"; then
+		rc=1
+	fi
+	cat "$log_dir/${ABIS[$i]}.log"
+done
+exit "$rc"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"sort"
@@ -20,9 +21,11 @@ import (
 )
 
 const (
-	avTransportService = "urn:schemas-upnp-org:service:AVTransport:1"
-	castListenWindow   = 3 * time.Second
-	castDescribeLimit  = 1 << 20
+	avTransportService   = "urn:schemas-upnp-org:service:AVTransport:1"
+	castListenWindow     = 3 * time.Second
+	castDescribeLimit    = 1 << 20
+	maxCastLocations     = 64
+	maxCastDescribeConns = 8
 )
 
 // ssdpAddr is where M-SEARCH goes; tests point it at a loopback responder.
@@ -37,6 +40,9 @@ var castSearchTargets = []string{
 // reach a TV on the local network.
 var castClient = &http.Client{
 	Timeout: 8 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 	Transport: &http.Transport{
 		DialContext:     (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
 		IdleConnTimeout: 30 * time.Second,
@@ -69,27 +75,34 @@ func DiscoverCastDevices(ctx context.Context) ([]CastDevice, error) {
 		mu      sync.Mutex
 		devices []CastDevice
 		seen    = map[string]bool{}
+		sem     = make(chan struct{}, maxCastDescribeConns)
 		buf     = make([]byte, 8<<10)
 	)
 	for {
-		n, _, err := conn.ReadFromUDP(buf)
+		n, raddr, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			break
 		}
-		loc := ssdpLocation(buf[:n])
-		if loc == "" || seen[loc] {
+		loc := ssdpLocation(buf[:n], raddr)
+		if loc == "" || seen[loc] || len(seen) >= maxCastLocations {
 			continue
 		}
 		seen[loc] = true
 		wg.Add(1)
-		go func() {
+		go func(loc string) {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
 			if dev, err := describeCastDevice(ctx, loc); err == nil {
 				mu.Lock()
 				devices = append(devices, dev)
 				mu.Unlock()
 			}
-		}()
+		}(loc)
 	}
 	wg.Wait()
 	return uniqueCastDevices(devices), nil
@@ -149,8 +162,26 @@ func hasIPv4(ifi *net.Interface) bool {
 	return false
 }
 
-// ssdpLocation returns the LOCATION of an SSDP search response, or "".
-func ssdpLocation(packet []byte) string {
+func castHostAllowed(host string, sender *net.UDPAddr) bool {
+	ip, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
+	}
+	ip = ip.Unmap()
+	if sender != nil && sender.IP != nil {
+		if sip, ok := netip.AddrFromSlice(sender.IP); ok && sip.Unmap() != ip {
+			return false
+		}
+	}
+	if ip.IsLoopback() {
+		return ssdpAddr != nil && ssdpAddr.IP.IsLoopback()
+	}
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+// ssdpLocation returns the LOCATION of an SSDP search response if it is a
+// same-host LAN http(s) URL matching sender, or "".
+func ssdpLocation(packet []byte, sender *net.UDPAddr) string {
 	resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(packet)), nil)
 	if err != nil {
 		return ""
@@ -160,7 +191,8 @@ func ssdpLocation(packet []byte) string {
 		return ""
 	}
 	loc := strings.TrimSpace(resp.Header.Get("Location"))
-	if u, err := url.Parse(loc); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+	u, err := url.Parse(loc)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !castHostAllowed(u.Hostname(), sender) {
 		return ""
 	}
 	return loc
@@ -232,6 +264,10 @@ func parseCastDescription(location string, data []byte) (CastDevice, error) {
 	if svc == nil || strings.TrimSpace(svc.ControlURL) == "" {
 		return CastDevice{}, fmt.Errorf("tvbox: %s has no AVTransport service", location)
 	}
+	locURL, err := url.Parse(location)
+	if err != nil {
+		return CastDevice{}, err
+	}
 	base, err := url.Parse(firstNonEmpty(root.URLBase, location))
 	if err != nil {
 		return CastDevice{}, err
@@ -241,6 +277,9 @@ func parseCastDescription(location string, data []byte) (CastDevice, error) {
 		return CastDevice{}, err
 	}
 	control := base.ResolveReference(ref)
+	if (control.Scheme != "http" && control.Scheme != "https") || !strings.EqualFold(control.Hostname(), locURL.Hostname()) {
+		return CastDevice{}, fmt.Errorf("tvbox: cast control URL %q does not match device host %q", control.String(), locURL.Hostname())
+	}
 	return CastDevice{
 		ID:          firstNonEmpty(dev.UDN, root.Device.UDN, location),
 		Name:        firstNonEmpty(dev.FriendlyName, root.Device.FriendlyName, control.Hostname()),

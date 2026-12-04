@@ -1,5 +1,11 @@
 package dev.margbug.mydouyin.tv.core
 
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.net.URLDecoder
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -47,6 +53,23 @@ class CoreClientTest {
         val req = server.takeRequest()
         assertEquals("/api/v1/modes", req.path)
         assertEquals("Bearer t0k3n", req.getHeader("Authorization"))
+    }
+
+    @Test
+    fun coreRequestsSkipTheSystemProxy() = runBlocking {
+        val system = ProxySelector.getDefault()
+        // A Wi-Fi or VPN proxy elsewhere cannot reach this device's loopback core (#8).
+        ProxySelector.setDefault(object : ProxySelector() {
+            override fun select(uri: URI) = listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress("192.0.2.1", 9)))
+            override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
+        })
+        try {
+            val proxied = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString().trimEnd('/'), token = "t0k3n"))
+            server.enqueue(json("""{"modes":[{"id":"bili"}]}"""))
+            assertEquals(Mode.BILI, proxied.modes().single().id)
+        } finally {
+            ProxySelector.setDefault(system)
+        }
     }
 
     @Test

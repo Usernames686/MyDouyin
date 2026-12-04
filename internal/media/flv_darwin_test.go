@@ -11,6 +11,10 @@ import (
 // AVPlayer plays FLV through the proxy: a live room as short fMP4
 // fragments, an HEVC file as fMP4.
 func TestFLVPlaysInAVPlayer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name, fixture string
 		live          bool

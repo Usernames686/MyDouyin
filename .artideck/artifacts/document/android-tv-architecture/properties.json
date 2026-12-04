@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "lineage": "0@15199952394948970814",
+  "baseline": {},
+  "batches": [
+    {
+      "through": {
+        "15199952394948970814": 15112
+      },
+      "by": {
+        "name": "Antigravity",
+        "model": "gemini-4-neon-xhigh"
+      }
+    }
+  ],
+  "createdBy": {
+    "name": "Antigravity",
+    "model": "gemini-4-neon-xhigh"
+  }
+}

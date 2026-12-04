@@ -102,6 +102,7 @@ func (f *fakeHGService) ResetDevice(context.Context) error {
 }
 
 func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
+	t.Parallel()
 	feed := stub("推荐", 2)
 	ready(t, feed.list[0])
 	heldSlot := &slot{v: dy.Video{ID: "held"}}
@@ -181,6 +182,7 @@ func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
 }
 
 func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1), stub("搜索：猫", 1)}})
 	tt := newTester(a)
 	tt.Frame()
@@ -216,6 +218,7 @@ func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
 }
 
 func TestSettingsModeAndHGRoundTrip(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "settings.json")
 
@@ -234,7 +237,7 @@ func TestSettingsModeAndHGRoundTrip(t *testing.T) {
 	a.hgDirect = false
 	a.hgSignerURL = "https://signer.example/sign"
 	a.hgSignerToken = "secret-token"
-	a.saveSettings()
+	flushTestSettings(t, a)
 
 	raw, err := os.ReadFile(file)
 	if err != nil {
@@ -300,6 +303,7 @@ func TestHongguoShellViewAndAccentIsolation(t *testing.T) {
 }
 
 func TestHGSettingsReconfigureAndReset(t *testing.T) {
+	t.Parallel()
 	fake := &fakeHGService{}
 	a := withRoots(&app{
 		pages:    []*page{stub("推荐", 1)},
@@ -375,6 +379,7 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 }
 
 func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
+	t.Parallel()
 	if got := brandBarLeftFor("windows"); got != 20 {
 		t.Fatalf("brandBarLeftFor(windows) = %v, want 20", got)
 	}
@@ -436,6 +441,7 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 }
 
 func TestBrandLogoPerMode(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	cases := []struct {
 		mode appMode
@@ -463,6 +469,7 @@ func TestBrandLogoPerMode(t *testing.T) {
 }
 
 func TestModeLogosTransparentCorners(t *testing.T) {
+	t.Parallel()
 	assets := []struct {
 		name string
 		raw  []byte

@@ -109,6 +109,9 @@ func tapGain(t *testing.T, st *tapState) float64 {
 // A progressive MP4's tap levels a loud and a quiet tone to the target,
 // while the player keeps the user's volume.
 func TestLoudnessTapLevelsMP4(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
 	dir := t.TempDir()
 	makeTone(t, dir, "loud", 0.5, false)
 	makeTone(t, dir, "quiet", 0.0631, false)
@@ -167,6 +170,9 @@ func TestLoudnessTapLevelsMP4(t *testing.T) {
 
 // Opening, toggling and closing levelled players leaves no tap behind.
 func TestLoudnessTapCyclesLeakNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
 	dir := t.TempDir()
 	makeTone(t, dir, "tone", 0.25, false)
 	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
@@ -204,6 +210,9 @@ func TestLoudnessTapCyclesLeakNothing(t *testing.T) {
 // On HLS, where AVPlayer runs no tap, the proxy's segments set the player's
 // volume: a loud and a quiet tone end up far apart, soon after they start.
 func TestLoudnessHLSProbeLevelsVolume(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
 	dir := t.TempDir()
 	makeTone(t, dir, "loud", 0.5, true)
 	makeTone(t, dir, "quiet", 0.0631, true)
@@ -244,6 +253,10 @@ func TestLoudnessHLSProbeLevelsVolume(t *testing.T) {
 // segmentLoudness measures the AAC in the head of a TS segment as
 // BS.1770 measures the tone.
 func TestSegmentLoudnessMeasuresTS(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	dir := t.TempDir()
 	for _, amp := range []float64{0.5, 0.0631} {
 		name := fmt.Sprintf("a%g", amp)
@@ -268,6 +281,10 @@ func TestSegmentLoudnessMeasuresTS(t *testing.T) {
 
 // What sampling segments for loudness costs the proxy's throughput.
 func TestSegmentAudioProxyThroughput(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	seg := make([]byte, 2<<20)
 	for i := 0; i+tsPacketSize <= len(seg); i += tsPacketSize {
 		seg[i] = 0x47
@@ -318,6 +335,9 @@ func TestSegmentAudioProxyThroughput(t *testing.T) {
 // them to PCM ahead of the spatial renderer: the player's volume levels them,
 // while a stereo AAC track still gets its tap.
 func TestLoudnessSkipsTapOnDolbyAndSurround(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}

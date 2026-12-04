@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -408,12 +409,8 @@ func (s *Server) historySync(_ *http.Request, _ Device, body []byte) (any, error
 	if err := json.Unmarshal(body, &in); err != nil {
 		return nil, err
 	}
-	for _, it := range in.Items {
-		if it.WatchedAt.IsZero() {
-			continue // an undated item has no time to win by
-		}
-		s.h.History.Record(it)
-	}
+	items := slices.DeleteFunc(in.Items, func(it hub.Item) bool { return it.WatchedAt.IsZero() })
+	s.h.History.RecordBatch(items)
 	return HistorySync{Items: s.h.History.Recent(0)}, nil
 }
 

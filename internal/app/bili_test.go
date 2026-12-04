@@ -236,7 +236,7 @@ func (s *stubBiliService) ResolveShortLink(ctx context.Context, rawURL string) (
 	}
 	return rawURL, nil
 }
-func (s *stubBiliService) MediaClient() *http.Client                          { return nil }
+func (s *stubBiliService) MediaClient() *http.Client { return nil }
 
 func (s *stubBiliService) LoggedIn() bool {
 	s.mu.Lock()
@@ -713,6 +713,7 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 }
 
 func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
+	t.Parallel()
 	initCalls := 0
 	svc := &stubBiliService{
 		recommendFn: func(context.Context, int) ([]bili.Video, error) {
@@ -752,7 +753,7 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 	}
 
 	// Verify persisted mode restores cleanly.
-	a.saveSettings()
+	flushTestSettings(t, a)
 	reloaded := &app{}
 	reloaded.loadSettings(settingsPath)
 	if reloaded.mode != modeBili {
@@ -761,6 +762,7 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 }
 
 func TestBiliOriginalHomepagePartitionsRefreshPopularRankSearch(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{
 		recommendFn: func(_ context.Context, freshIdx int) ([]bili.Video, error) {
 			if freshIdx == 1 {
@@ -885,6 +887,7 @@ func TestBiliOriginalHomepagePartitionsRefreshPopularRankSearch(t *testing.T) {
 }
 
 func TestBiliPlayerMultiPartDanmakuCommentsAndRelated(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{
 		recommendFn: func(context.Context, int) ([]bili.Video, error) {
 			return []bili.Video{{
@@ -1042,6 +1045,7 @@ func TestBiliPlayerMultiPartDanmakuCommentsAndRelated(t *testing.T) {
 }
 
 func TestBiliQRLoginUpgradesPlayerToDASH(t *testing.T) {
+	t.Parallel()
 	var (
 		mu        sync.Mutex
 		pollCalls int
@@ -1126,6 +1130,7 @@ func TestBiliQRLoginUpgradesPlayerToDASH(t *testing.T) {
 }
 
 func TestBiliSubtitlesChaptersAndInteractions(t *testing.T) {
+	t.Parallel()
 	var (
 		mu             sync.Mutex
 		likedVideo     bool
@@ -1252,6 +1257,7 @@ func TestBiliSubtitlesChaptersAndInteractions(t *testing.T) {
 }
 
 func TestBiliPhase3DynamicMineSpacePGCAndLive(t *testing.T) {
+	t.Parallel()
 	var (
 		mu          sync.Mutex
 		wsClosed    bool
@@ -1381,6 +1387,7 @@ func TestBiliPhase3DynamicMineSpacePGCAndLive(t *testing.T) {
 }
 
 func TestBiliDASHCoreMediaFallbackAndQualityRetention(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{
 		loggedIn: true,
 		account:  bili.Account{MID: 77, Name: "Margma", VIPType: 2},
@@ -1457,6 +1464,7 @@ func TestBiliDASHCoreMediaFallbackAndQualityRetention(t *testing.T) {
 // In a narrow 网页全屏 the player's bar gives up what it has no room for and
 // stays inside the window, its 切换侧栏 kept, as 红果's.
 func TestBiliPlayerNarrowTheaterBar(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{
 		recommendFn: func(context.Context, int) ([]bili.Video, error) {
 			return []bili.Video{{AID: 100, BVID: "BV1narrow001", CID: 1001, Title: "窄窗口视频", Duration: 3 * time.Minute}}, nil
@@ -1517,6 +1525,7 @@ func newBiliPlayingApp(t *testing.T, svc *stubBiliService) (*app, *ui.Tester) {
 }
 
 func TestBiliCommentersOpenTheirSpace(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
 		return bili.CommentPage{Items: []bili.Comment{{
@@ -1554,6 +1563,7 @@ func TestBiliCommentersOpenTheirSpace(t *testing.T) {
 }
 
 func TestBiliDialogButtonsTakeClicks(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	svc.favFoldersFn = func(context.Context, int64) ([]bili.FavFolder, error) {
 		return []bili.FavFolder{{ID: 501, Title: "默认收藏夹", Count: 1}}, nil
@@ -1675,6 +1685,7 @@ func TestBiliTheaterStageMovesWindowAndKeepsCommentsOnPicture(t *testing.T) {
 // The watch page names the video once, reads 简介 before the actions under
 // the player, and lists bullet comments under the side panel's 弹幕 tab.
 func TestBiliWatchPageDescFirstAndDanmakuTab(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	svc.danmakuFn = func(context.Context, int64, time.Duration) ([]bili.Danmaku, error) {
 		return []bili.Danmaku{{At: 12 * time.Second, Text: "前排打卡"}}, nil
@@ -1708,6 +1719,7 @@ func TestBiliWatchPageDescFirstAndDanmakuTab(t *testing.T) {
 // title strip starts clear of macOS's traffic lights, and the side panel
 // starts below Windows' buttons, its close button in reach.
 func TestBiliTheaterClearsWindowButtons(t *testing.T) {
+	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
 	bp := a.bili.player
 	bp.paused, bp.drawerOpen, a.theater = true, false, true
@@ -1748,6 +1760,7 @@ func TestBiliTheaterClearsWindowButtons(t *testing.T) {
 
 // A comment's picture opens in the app's viewer, not the browser.
 func TestBiliCommentPictureOpensInApp(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
 		return bili.CommentPage{Items: []bili.Comment{{
@@ -1779,6 +1792,7 @@ func TestBiliCommentPictureOpensInApp(t *testing.T) {
 // a tall window leaves no empty band under 简介 and the actions, and a short
 // one still shows them whole.
 func TestBiliWatchPlayerFillsHeight(t *testing.T) {
+	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
 	open := a.openBiliStream
 	a.openBiliStream = func(ctx context.Context, u string, o media.StreamOptions, f bool) (players, error) {
@@ -1810,6 +1824,7 @@ func TestBiliWatchPlayerFillsHeight(t *testing.T) {
 // 排行榜 lays its videos two across where the window has room, and in one
 // column where it has not.
 func TestBiliRankTwoColumns(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{rankingFn: func(context.Context, int) ([]bili.Video, error) {
 		return []bili.Video{{AID: 1, BVID: "BV1rk0000001", Title: "榜一的视频"}, {AID: 2, BVID: "BV1rk0000002", Title: "榜二的视频"}}, nil
 	}}
@@ -1840,6 +1855,7 @@ func TestBiliRankTwoColumns(t *testing.T) {
 // one a character count takes for long that fits shows whole with none, and
 // one that runs past opens to its full height on 展开, then offers 收起.
 func TestBiliCommentFoldsOnlyWhenCut(t *testing.T) {
+	t.Parallel()
 	fits := "求求大家多多三连！本期抽1人送一台iPhone Duo！并且冬季到了，大家可以来看看影视飓风排骨羽绒服和立领棉服，轻薄又保暖！\nhttps://b23.tv/mall-u2BR-2s2cD\nhttps://b23.tv/mall-u2BR-2rhnS"
 	runsPast := "第一行\n第二行\n第三行\n第四行\n第五行\n第六行\n第七行藏在折叠后面"
 	if !biliCommentLong(fits) || !biliCommentLong(runsPast) {
@@ -1879,12 +1895,15 @@ func TestBiliCommentFoldsOnlyWhenCut(t *testing.T) {
 // 观看历史 lays its videos two across, as 排行榜, and a click resumes one
 // where the user left it.
 func TestBiliHistoryTwoColumnsResumes(t *testing.T) {
+	t.Parallel()
 	items := []bili.HistoryItem{
 		{Video: bili.Video{AID: 1, BVID: "BV1hs0000001", CID: 11, Title: "看到一半的视频", Duration: 10 * time.Minute}, Progress: 4 * time.Minute, Business: "archive"},
 		{Video: bili.Video{AID: 2, BVID: "BV1hs0000002", CID: 12, Title: "看完了的视频", Duration: 5 * time.Minute}, Progress: -1, Business: "archive"},
 	}
 	svc := &stubBiliService{loggedIn: true, account: bili.Account{MID: 1, Name: "我"},
-		historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) { return bili.HistoryPage{Items: items}, nil }}
+		historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) {
+			return bili.HistoryPage{Items: items}, nil
+		}}
 	a, tt, _ := newBiliTestApp(t, svc)
 	a.switchMode(modeBili)
 	tt.SetSize(1620, 900)
@@ -1913,6 +1932,7 @@ func TestBiliHistoryTwoColumnsResumes(t *testing.T) {
 // read through to a Bilibili video plays it in the app, a link to a video or
 // an uploader opens it in the app, and a link elsewhere goes to the browser.
 func TestBiliCommentLinksOpenInApp(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
 		return bili.CommentPage{Items: []bili.Comment{
@@ -1969,6 +1989,7 @@ func TestBiliCommentLinksOpenInApp(t *testing.T) {
 // A link in the video's 简介 opens where it points, and only that: the 简介
 // does not unfold for the click.
 func TestBiliDescLinkOpensOnly(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	a, tt := newBiliPlayingApp(t, svc)
 	var opened []string
@@ -1991,6 +2012,7 @@ func TestBiliDescLinkOpensOnly(t *testing.T) {
 // window: the page below the video stays its height, the stage keeps its
 // room, and clicking the 简介 again folds it.
 func TestBiliLongDescScrollsUnderStage(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	a, tt := newBiliPlayingApp(t, svc)
 	var b strings.Builder
@@ -2025,6 +2047,7 @@ func TestBiliLongDescScrollsUnderStage(t *testing.T) {
 // A word Bilibili links to its search opens the search over the video, which
 // stays to come back to; a bare BV ID in a comment plays that video.
 func TestBiliCommentSearchWordAndBVID(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{}
 	svc.commentsFn = func(context.Context, int64, string, int) (bili.CommentPage, error) {
 		return bili.CommentPage{Items: []bili.Comment{
@@ -2061,6 +2084,7 @@ func TestBiliCommentSearchWordAndBVID(t *testing.T) {
 }
 
 func TestBiliDrawerShowsUploaderFansForGuest(t *testing.T) {
+	t.Parallel()
 	up := bili.Author{MID: 9, Name: "讲师甲"}
 	svc := &stubBiliService{
 		recommendFn: func(context.Context, int) ([]bili.Video, error) {

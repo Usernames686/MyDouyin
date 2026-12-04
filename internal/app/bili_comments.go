@@ -155,30 +155,49 @@ var biliLinkPattern = regexp.MustCompile(`https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'(
 
 // biliLinkify splits the web addresses and BV IDs out of segs' plain text
 // into SegmentURL runs; a comment with no segments is its content as one run.
-func biliLinkify(segs []bili.CommentSegment, content string) []bili.CommentSegment {
-	if len(segs) == 0 && content != "" {
-		segs = []bili.CommentSegment{{Kind: bili.SegmentText, Text: content}}
+func (a *app) biliLinkify(segs []bili.CommentSegment, content string) []bili.CommentSegment {
+	if len(segs) == 0 {
+		return a.biliPlainLinks(content)
+	}
+	if len(segs) == 1 && segs[0].Kind == bili.SegmentText {
+		return a.biliPlainLinks(segs[0].Text)
 	}
 	var out []bili.CommentSegment
 	for _, s := range segs {
-		if s.Kind != bili.SegmentText {
+		if s.Kind == bili.SegmentText {
+			out = append(out, a.biliPlainLinks(s.Text)...)
+		} else {
 			out = append(out, s)
-			continue
-		}
-		rest := s.Text
-		for _, m := range biliLinkPattern.FindAllStringIndex(s.Text, -1) {
-			at := m[0] - (len(s.Text) - len(rest))
-			link := strings.TrimRight(rest[at:at+m[1]-m[0]], ".,;:!?)]}")
-			if at > 0 {
-				out = append(out, bili.CommentSegment{Kind: bili.SegmentText, Text: rest[:at]})
-			}
-			out = append(out, bili.CommentSegment{Kind: bili.SegmentURL, Text: link})
-			rest = rest[at+len(link):]
-		}
-		if rest != "" {
-			out = append(out, bili.CommentSegment{Kind: bili.SegmentText, Text: rest})
 		}
 	}
+	return out
+}
+
+func (a *app) biliPlainLinks(text string) []bili.CommentSegment {
+	if text == "" {
+		return nil
+	}
+	if out, ok := a.biliLinks[text]; ok {
+		return out
+	}
+	var out []bili.CommentSegment
+	rest := text
+	for _, m := range biliLinkPattern.FindAllStringIndex(text, -1) {
+		at := m[0] - (len(text) - len(rest))
+		link := strings.TrimRight(rest[at:at+m[1]-m[0]], ".,;:!?)]}")
+		if at > 0 {
+			out = append(out, bili.CommentSegment{Kind: bili.SegmentText, Text: rest[:at]})
+		}
+		out = append(out, bili.CommentSegment{Kind: bili.SegmentURL, Text: link})
+		rest = rest[at+len(link):]
+	}
+	if rest != "" {
+		out = append(out, bili.CommentSegment{Kind: bili.SegmentText, Text: rest})
+	}
+	if a.biliLinks == nil || len(a.biliLinks) == 512 {
+		a.biliLinks = make(map[string][]bili.CommentSegment)
+	}
+	a.biliLinks[text] = out
 	return out
 }
 
@@ -187,7 +206,7 @@ func biliLinkify(segs []bili.CommentSegment, content string) []bili.CommentSegme
 // searching in the app, and its web addresses and videos where they point
 // (biliFollowLink): Bilibili's in the app, the rest in the browser.
 func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size float32, lines int) {
-	segs := biliLinkify(cm.Segments, cm.Content)
+	segs := a.biliLinkify(cm.Segments, cm.Content)
 	if len(segs) == 0 {
 		return
 	}

@@ -44,6 +44,7 @@ import dev.margbug.mydouyin.tv.core.SuggestResponse
 import dev.margbug.mydouyin.tv.core.ToastLevel
 import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.core.TvboxSources
+import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.core.episodeIndex
 import dev.margbug.mydouyin.tv.image.CoverImages
 import dev.margbug.mydouyin.tv.player.PlaybackController
@@ -58,8 +59,10 @@ import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.Transition
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.remote.openActionFor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -115,6 +118,8 @@ data class SearchUi(
 )
 
 data class LoginUi(val mode: Mode, val start: Load<QrStart> = Load.Loading, val message: String = "")
+
+internal data class WebLoginUi(val site: WebLoginSite, val importing: Boolean = false, val error: String = "")
 
 data class PairUi(val peer: CompanionPeer, val code: String = "", val busy: Boolean = false, val error: String = "")
 
@@ -183,6 +188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var liveList by mutableStateOf<LiveList?>(null)
         private set
+    private var resolveJob: Job? = null
     private val prefetched = HashMap<String, PlaySession>()
     var comments by mutableStateOf<Load<List<Comment>>?>(null)
         private set
@@ -197,6 +203,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var login by mutableStateOf<LoginUi?>(null)
         private set
     private var loginJob: Job? = null
+    internal var webLogin by mutableStateOf<WebLoginUi?>(null)
+        private set
     var companion by mutableStateOf(CompanionStatus())
         private set
     var peers by mutableStateOf<Load<List<CompanionPeer>>?>(null)
@@ -298,6 +306,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 lastBackAt = now
             }
             Effect.ClosePlayer -> {
+                resolveJob?.cancel()
                 playback.close()
                 shortQueue = null
                 liveList = null
@@ -376,6 +385,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else -> Unit
         }
         if (remote is RemoteState.Modal) intent(UiIntent.CloseModal)
+        closeWebLogin()
         if (remote == RemoteState.DetailSheet || remote is RemoteState.ModePicker || remote is RemoteState.Browse) remote = RemoteState.BrowseContent
     }
 
@@ -478,26 +488,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun loadFeed(m: Mode, channel: String, filter: Map<String, String>) {
         val c = client ?: return
         val key = feedKey(m, channel)
-        feeds[key] = FeedState(Load.Loading, filter)
+        val pending = FeedState(Load.Loading, filter)
+        if (feeds[key] == pending) return
+        feeds[key] = pending
         viewModelScope.launch {
             val r = runCatching { c.feed(m, channel, "", filter) }
-            feeds[key] = FeedState(r.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) }), filter)
+            if (feeds[key] === pending) {
+                feeds[key] = FeedState(r.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) }), filter)
+            }
         }
     }
 
-    /** Grid/short-feed paging: appends the next page when focus nears the end. */
+    /** Appends the next page for a grid or short feed, if its current request still owns the feed. */
     fun loadMore(m: Mode, channel: String) {
         val c = client ?: return
         val key = feedKey(m, channel)
         val st = feeds[key] ?: return
         val pageNow = st.load.valueOrNull ?: return
         if (!pageNow.hasMore || st.loadingMore) return
-        feeds[key] = st.copy(loadingMore = true)
+        val pending = st.copy(loadingMore = true)
+        feeds[key] = pending
         viewModelScope.launch {
             val next = runCatching { c.feed(m, channel, pageNow.nextCursor, st.filter) }.getOrNull()
-            val cur = feeds[key] ?: return@launch
+            if (feeds[key] !== pending) return@launch
             val merged = if (next == null) pageNow else pageNow.copy(items = pageNow.items + next.items, nextCursor = next.nextCursor, hasMore = next.hasMore)
-            feeds[key] = cur.copy(load = Load.Ready(merged), loadingMore = false)
+            feeds[key] = st.copy(load = Load.Ready(merged))
             shortQueue?.let { q -> if (q.feedKey == key && next != null) shortQueue = q.copy(cards = q.cards + next.items) }
         }
     }
@@ -605,9 +620,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun resolve(request: PlayRequest, startAtSec: Int? = null) {
         val c = client ?: return
-        viewModelScope.launch {
+        resolveJob?.cancel()
+        resolveJob = viewModelScope.launch {
             val cached = prefetched.remove(keyOf(request))
             val r = if (cached != null) Result.success(cached) else runCatching { c.play(request) }
+            ensureActive()
             r.onSuccess { s ->
                 if (remote is RemoteState.LongPlayer || remote is RemoteState.ShortFeed) {
                     playback.open(s, request, startAtSec, playOrigin)
@@ -796,10 +813,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         loadSuggest()
     }
 
-    fun clearInput() {
-        search = search.copy(text = "", t9Digits = "")
+    fun setSearchText(text: String) {
+        search = search.copy(text = text, t9Digits = "")
         loadSuggest()
     }
+
+    fun clearInput() = setSearchText("")
 
     fun toggleKeyboard() {
         search = search.copy(layout = if (search.layout == KeyboardLayout.T9) KeyboardLayout.LETTERS else KeyboardLayout.T9, text = "", t9Digits = "")
@@ -878,13 +897,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { c.authStatus() }.onSuccess { auth = it }
     }
 
-    fun startLogin(m: Mode) {
+    fun startLogin(m: Mode = mode, preferWeb: Boolean = false) {
         val c = client ?: return
+        if (webLogin?.importing == true) return
+        val site = if (preferWeb) WebLoginSite.forMode(m) else null
+        if (site != null) {
+            closeLogin()
+            webLogin = WebLoginUi(site)
+            return
+        }
+
+        closeWebLogin()
+        closeLogin()
         login = LoginUi(m)
         intent(UiIntent.OpenModal(ModalKind.LOGIN))
-        loginJob?.cancel()
         loginJob = viewModelScope.launch {
             val start = runCatching { c.qrStart(m) }.getOrElse {
+                if (it is CancellationException) throw it
                 login = login?.copy(start = Load.Failed(errorOf(it)))
                 return@launch
             }
@@ -892,7 +921,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val deadline = SystemClock.uptimeMillis() + start.expiresInSec * 1000L
             while (SystemClock.uptimeMillis() < deadline) {
                 delay(2_000)
-                val poll = runCatching { c.qrPoll(m, start.sessionId) }.getOrNull() ?: continue
+                val poll = runCatching { c.qrPoll(m, start.sessionId) }.getOrElse {
+                    if (it is CancellationException) throw it
+                    null
+                } ?: continue
                 login = login?.copy(message = poll.message.ifEmpty { pollLabel(poll.status) })
                 if (poll.done) {
                     showToast("${m.fallbackLabel} 登录成功 ${poll.account}")
@@ -917,7 +949,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun closeLogin() {
         loginJob?.cancel()
         login = null
-        if (remote is RemoteState.Modal) intent(UiIntent.CloseModal)
+        if ((remote as? RemoteState.Modal)?.kind == ModalKind.LOGIN) intent(UiIntent.CloseModal)
+    }
+
+    internal fun closeWebLogin() {
+        if (webLogin?.importing != true) webLogin = null
+    }
+
+    internal fun finishWebLogin(cookieHeader: String?) {
+        val current = webLogin ?: return
+        val c = client ?: return
+        if (current.importing) return
+        val cookies = current.site.cookiesForImport(cookieHeader)
+        if (cookies == null) {
+            webLogin = current.copy(error = "尚未检测到登录。请先在网页中完成登录和验证。")
+            return
+        }
+
+        val m = current.site.mode
+        webLogin = current.copy(importing = true, error = "")
+        viewModelScope.launch {
+            val result = runCatching { c.importAuth(m, cookies) }.getOrElse {
+                if (it is CancellationException) throw it
+                webLogin = current.copy(error = "无法导入登录状态，请确认已在网页中登录后重试。")
+                return@launch
+            }
+            if (!result.signedIn) {
+                webLogin = current.copy(error = "登录状态未生效，请在网页中重新登录。")
+                return@launch
+            }
+
+            webLogin = null
+            auth = auth.copy(modes = auth.modes + (m.id to result))
+            modes = modes.map { if (it.id == m) it.copy(signedIn = true, needsLogin = false) else it }
+            refreshAuth()
+            loadModes()
+            invalidateMode(m)
+        }
     }
 
     fun logout(m: Mode) {

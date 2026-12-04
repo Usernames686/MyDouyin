@@ -12,6 +12,7 @@ import (
 )
 
 func TestDecodeHEICCoverOnNonDarwin(t *testing.T) {
+	t.Parallel()
 	src := image.NewRGBA(image.Rect(0, 0, 64, 96))
 	for y := 0; y < 96; y++ {
 		for x := 0; x < 64; x++ {

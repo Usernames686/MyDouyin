@@ -16,6 +16,7 @@ import (
 // rate says, with something on them; closed, it gives no more. Skipped
 // unless DY_TEST_HLS names a stream on air.
 func TestLive(t *testing.T) {
+	t.Parallel()
 	url := os.Getenv("DY_TEST_HLS")
 	if url == "" {
 		t.Skip("DY_TEST_HLS not set")
@@ -70,6 +71,10 @@ func TestLive(t *testing.T) {
 // A short video keeps the quick start a feed wants; a long or 4K one gets
 // the longer buffer and lets AVPlayer wait to fill it rather than stall.
 func TestLiveBuffersLongAndLargeVideos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}

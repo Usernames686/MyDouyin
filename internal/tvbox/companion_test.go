@@ -606,6 +606,9 @@ func TestCompanionLocalProcessLifecycle(t *testing.T) {
 }
 
 func TestCompanionIdleReclaim(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow timeout test in short mode")
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("fake java is a shell script")
 	}
@@ -676,6 +679,9 @@ func TestCompanionHoldForEmbeddedProxyPorts(t *testing.T) {
 }
 
 func TestCompanionLaunchFailures(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow timeout test in short mode")
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("fake java is a shell script")
 	}

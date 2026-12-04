@@ -30,6 +30,7 @@ func flyingTexts(a *app, f *dmField, list []dy.Danmaku, at time.Duration) map[st
 // however they are punctuated; a blocked word is not shown; the user's own
 // 来了 still shows.
 func TestDanmakuMergeAndBlock(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	a.setDanmakuBlock([]string{"剧透"})
 	var list []dy.Danmaku
@@ -78,6 +79,7 @@ func TestDanmakuMergeAndBlock(t *testing.T) {
 // stays empty, so a sentence the lanes had no room for with merging off is
 // not let in with merging on.
 func TestDanmakuMergeOnlyRemoves(t *testing.T) {
+	t.Parallel()
 	list := []dy.Danmaku{{At: 0, Text: "来了"}, {At: 100 * time.Millisecond, Text: "来了"}, {At: 200 * time.Millisecond, Text: "这句话本来就没地方放"}}
 	shown := func(mergeOff bool) []string {
 		a := &app{dmMergeOff: mergeOff}
@@ -104,6 +106,7 @@ func TestDanmakuMergeOnlyRemoves(t *testing.T) {
 // back, and one said after that flies by itself. The merged one flies on at
 // its speed until its pill, not only its text, has gone.
 func TestDanmakuMergeLive(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	f := &dmField{}
 	list := []dy.Danmaku{{At: 0, Text: "来了"}}
@@ -137,6 +140,7 @@ func TestDanmakuMergeLive(t *testing.T) {
 // blocked word with Enter, removes it with its chip, turns merging off, and
 // the next launch reads both back.
 func TestDanmakuFilterSettings(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "v", Duration: time.Minute}
@@ -176,6 +180,7 @@ func TestDanmakuFilterSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	flushTestSettings(t, a)
 	b, _ := os.ReadFile(file)
 	if !strings.Contains(string(b), `"danmakuMerge": false`) || !strings.Contains(string(b), `"剧透"`) || strings.Contains(string(b), `"广告"`) {
 		t.Fatalf("written: %s", b)

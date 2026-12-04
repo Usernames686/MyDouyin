@@ -65,6 +65,7 @@ func TestLookupEveryfilmPicksYearAndResolvesIDs(t *testing.T) {
 }
 
 func TestTestTMDBKey(t *testing.T) {
+	t.Parallel()
 	const v3 = "0123456789abcdef0123456789abcdef"
 	const v4 = "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJ4In0.sig"
 	var hits atomic.Int32
@@ -109,6 +110,7 @@ func TestTestTMDBKey(t *testing.T) {
 // CineFlow's electron/movy-upstream.cjs (see mvm1.go's doc comment), so a
 // byte-level drift in the Go port fails here.
 func TestMvm1DecryptsReferenceVectors(t *testing.T) {
+	t.Parallel()
 	vectors := []struct {
 		seed       string
 		mediaID    int
@@ -139,6 +141,7 @@ func TestMvm1DecryptsReferenceVectors(t *testing.T) {
 }
 
 func TestMvm1RejectsWrongSeedAndTampering(t *testing.T) {
+	t.Parallel()
 	plain := []byte(`{"sources":[{"url":"https://x/1.m3u8"}]}`)
 	ct := mvm1Encrypt(plain, "right-seed", 550)
 	if _, err := mvm1Decrypt(ct, "wrong-seed", 550); err == nil {
@@ -170,6 +173,7 @@ func TestMvm1RejectsWrongSeedAndTampering(t *testing.T) {
 }
 
 func TestMovyQualityMeta(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		raw, label string
 		height     int
@@ -194,6 +198,7 @@ func TestMovyQualityMeta(t *testing.T) {
 }
 
 func TestMovyEncodeURIComponent(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"Fight Club":      "Fight%20Club",
 		"搏击俱乐部":           "%E6%90%8F%E5%87%BB%E4%BF%B1%E4%B9%90%E9%83%A8",
@@ -558,6 +563,9 @@ func TestFetchMovy4KRejectsBadDecrypt(t *testing.T) {
 }
 
 func TestFetchMovy4KRetriesTransientFailure(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow timeout test in short mode")
+	}
 	resetMovyCaches(t)
 	up, srv := newMovyFakeUpstream(t, movyHappyPayload)
 	up.setBehavior("miami", "500")
@@ -604,6 +612,7 @@ func TestFetchMovy4KRequiresTMDBID(t *testing.T) {
 }
 
 func TestMovyStreamsNormalization(t *testing.T) {
+	t.Parallel()
 	raw := &movyRawResult{}
 	data := []byte(`{"sources":[
 		{"url":" https://a/x.m3u8 ","quality":"720p"},
@@ -678,6 +687,7 @@ func TestFetchMovy4KPinnedNode(t *testing.T) {
 }
 
 func TestMovyProvidersList(t *testing.T) {
+	t.Parallel()
 	got := MovyProviders()
 	want := []string{"Miami", "Boise", "Nashville", "Chicago", "Vegas", "Reno", "Oakland", "Seattle"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {

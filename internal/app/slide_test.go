@@ -33,6 +33,7 @@ func isBlue(c color.RGBA) bool { return c.B > 200 && c.R < 60 }
 // Stepping to the next video slides the last one's cover up and out as the
 // next one's comes in from below; once in, the picture shows as it is.
 func TestStepSlides(t *testing.T) {
+	t.Parallel()
 	im := newImages(func(string) ([]byte, error) { select {} }, func(func()) {})
 	im.m["red"] = solidCover(red)
 	im.m["blue"] = solidCover(blue)
@@ -65,6 +66,7 @@ func TestStepSlides(t *testing.T) {
 
 // Hongguo's next episode slides in as the feed's next video does.
 func TestHGStepEpisodeSlides(t *testing.T) {
+	t.Parallel()
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 		return hg.Playback{EpisodeID: epID, Duration: time.Minute, ExpiresAt: time.Now().Add(time.Hour),
 			Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}}}, nil

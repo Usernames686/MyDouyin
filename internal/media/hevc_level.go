@@ -72,6 +72,70 @@ func lowerNALLevel(nal []byte, typ byte) {
 	}
 }
 
+// hevcSample identifies a length-prefixed sample whose configuration was lowered.
+// The NAL length field is one to four bytes, as specified by its hvcC.
+type hevcSample struct {
+	start, end  uint64
+	lengthBytes int
+}
+
+// hevcSampleCursor follows NAL boundaries across consecutive decrypted chunks.
+// Only the length field and the beginning of a parameter set need to span reads.
+type hevcSampleCursor struct {
+	samples []hevcSample
+	nal     uint64
+	head    [4 + 32]byte // up to 18 RBSP bytes, including emulation prevention and the length field
+}
+
+func (c *hevcSampleCursor) lower(buf []byte, off uint64) {
+	end := off + uint64(len(buf))
+	for len(c.samples) > 0 && c.samples[0].start < end {
+		s := c.samples[0]
+		if c.nal == 0 && s.start < off {
+			// A partial fragment has no length field from which to start.
+			c.samples = c.samples[1:]
+			continue
+		}
+		c.nal = max(c.nal, s.start)
+		for c.nal < min(end, s.end) {
+			// Keep enough prefix to recover the length and level even when the
+			// read boundary falls in the middle of either field.
+			from := max(off, c.nal)
+			to := min(end, s.end, c.nal+uint64(len(c.head)))
+			copy(c.head[from-c.nal:], buf[from-off:to-off])
+			h := c.head[:to-c.nal]
+			if len(h) < s.lengthBytes {
+				break
+			}
+			var size uint64
+			for _, b := range h[:s.lengthBytes] {
+				size = size<<8 | uint64(b)
+			}
+			payload := c.nal + uint64(s.lengthBytes)
+			if size < 2 || size > s.end-payload {
+				c.nal = s.end
+				break
+			}
+			next := payload + size
+			prefixEnd := min(next, c.nal+uint64(len(c.head)))
+			if to > payload {
+				nal := h[s.lengthBytes : min(to, next)-c.nal]
+				lowerNALLevel(nal, (nal[0]>>1)&63)
+				copy(buf[from-off:], h[from-c.nal:min(to, next)-c.nal])
+			}
+			if to < prefixEnd {
+				break
+			}
+			c.nal = next
+		}
+		if s.end > end {
+			return
+		}
+		c.samples = c.samples[1:]
+		c.nal = 0
+	}
+}
+
 // rbspByte is the index in nal of the n-th byte of its RBSP, past the
 // emulation prevention bytes (the 03 of 00 00 03), or -1.
 func rbspByte(nal []byte, n int) int {
@@ -98,10 +162,6 @@ func rbspByte(nal []byte, n int) int {
 // for the player that will consume it (including preloaded episodes).
 func lowerEntryHEVCLevel(cfg, entry []byte, format [4]byte) string {
 	w, h := int(binary.BigEndian.Uint16(entry[24:])), int(binary.BigEndian.Uint16(entry[26:]))
-	if !VideoDiag() {
-		lowerHEVCLevel(cfg, w, h)
-		return ""
-	}
 	if len(cfg) < 13 {
 		return fmt.Sprintf(" entry=%q size=%dx%d general_level_idc=unknown rewrite=false", format, w, h)
 	}

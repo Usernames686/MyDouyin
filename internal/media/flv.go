@@ -849,11 +849,11 @@ func (p *flvPlan) addLiveSeg(ch *flvChunk, disc bool) error {
 			if len(seg.audio) != 0 {
 				seg.audioExt = recoveryAudioMP2
 			} else {
-				ts, err := ch.mux()
+				seg.audio, err = muxDASHSegmentToTS(nil, nil, ch.audio, ch.a)
 				if err != nil {
 					return err
 				}
-				seg.audio, seg.audioExt = stripTS(ts, isSplitSoundType), recoveryAudioTS
+				seg.audioExt = recoveryAudioTS
 			}
 		}
 	} else if seg.data, err = ch.mux(); err != nil {

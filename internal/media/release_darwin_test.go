@@ -16,6 +16,7 @@ import (
 // it, must free its item and asset on Close: an autoreleased reference left
 // on a thread without a draining pool kept each video's HTTP cache (~32 MB).
 func TestStreamFreedOnClose(t *testing.T) {
+	t.Parallel()
 	lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		t.Fatal(err)

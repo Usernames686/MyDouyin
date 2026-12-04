@@ -14,6 +14,7 @@ github_only=0
 dry_run=0
 site=1
 version_override=""
+r2_jobs=${R2_JOBS:-8}
 
 die() { printf 'publish-release: %s\n' "$*" >&2; exit 1; }
 
@@ -33,6 +34,7 @@ Options:
   --version <ver>   Override release version (default: inferred from manifest/mygo.json)
   --r2-only         Upload to Cloudflare R2 only (skip GitHub Releases)
   --github-only     Upload to GitHub Releases only (skip Cloudflare R2)
+  --jobs <N>        Max concurrent R2 uploads per phase (default: R2_JOBS or 8)
   --dry-run         Print planned uploads without mutating R2 or GitHub
   --no-site         Skip deploying the site to Cloudflare Pages
   -h, --help        Show this help
@@ -51,6 +53,11 @@ while [[ $# -gt 0 ]]; do
       version_override=$2; shift ;;
     --version=*)
       version_override=${1#*=} ;;
+    --jobs)
+      [[ $# -ge 2 ]] || die "missing value for --jobs"
+      r2_jobs=$2; shift ;;
+    --jobs=*)
+      r2_jobs=${1#*=} ;;
     -*)
       die "unknown option: $1" ;;
     *)
@@ -63,6 +70,7 @@ done
 if [[ $r2_only -eq 1 && $github_only -eq 1 ]]; then
   die "--r2-only and --github-only cannot be used together"
 fi
+[[ $r2_jobs =~ ^[1-9][0-9]*$ ]] || die "--jobs must be a positive integer: $r2_jobs"
 
 if [[ -z $release_dir ]]; then
   release_dir=$(ls -dt "$build_root"/release-* 2>/dev/null | head -n 1 || true)
@@ -164,35 +172,61 @@ upload_r2_file() {
     --cache-control "$cache_control" >/dev/null
 }
 
-printf 'Publishing MyDouyin %s from %s\n' "$tag" "$release_dir"
-printf '  Immutable files: %d\n' "${#immutable_files[@]}"
-printf '  Mutable files:   %d\n' "${#mutable_files[@]}"
-printf '  GitHub only:     %d\n' "${#github_files[@]}"
+upload_r2_batch() {
+  local cache_control=$1
+  shift
+  [[ $# -gt 0 ]] || return 0
+  if [[ $dry_run -eq 1 || $r2_jobs -le 1 ]]; then
+    local f
+    for f in "$@"; do
+      upload_r2_file "$f" "$cache_control"
+    done
+    return 0
+  fi
+  local pids=()
+  local f pid rc=0
+  for f in "$@"; do
+    upload_r2_file "$f" "$cache_control" &
+    pids+=("$!")
+    if [[ ${#pids[@]} -ge $r2_jobs ]]; then
+      for pid in "${pids[@]}"; do
+        wait "$pid" || rc=1
+      done
+      pids=()
+      [[ $rc -eq 0 ]] || return "$rc"
+    fi
+  done
+  for pid in ${pids[@]+"${pids[@]}"}; do
+    wait "$pid" || rc=1
+  done
+  return "$rc"
+}
 
-if [[ $github_only -eq 0 ]]; then
+publish_r2() {
   command -v wrangler >/dev/null 2>&1 || die "wrangler not found (install via brew install cloudflare-wrangler)"
-  # Upload archives, installers, and deltas first so manifests never reference missing objects.
-  for f in ${immutable_files[@]+"${immutable_files[@]}"}; do
-    upload_r2_file "$f" "public, max-age=31536000, immutable"
-  done
-  for f in ${mutable_files[@]+"${mutable_files[@]}"}; do
-    upload_r2_file "$f" "no-cache"
-  done
-  printf 'Cloudflare R2 updated: %s/\n' "$public_url"
-fi
+  if [[ $dry_run -eq 0 && $r2_jobs -gt 1 && -z ${CLOUDFLARE_API_TOKEN:-} ]]; then
+    wrangler whoami >/dev/null
+  fi
+  upload_r2_batch "public, max-age=31536000, immutable" ${immutable_files[@]+"${immutable_files[@]}"}
+  upload_r2_batch "no-cache" ${mutable_files[@]+"${mutable_files[@]}"}
+  if [[ $dry_run -eq 0 ]]; then
+    printf 'Cloudflare R2 updated: %s/\n' "$public_url"
+  fi
+}
 
-if [[ $r2_only -eq 0 ]]; then
+publish_github() {
   command -v gh >/dev/null 2>&1 || die "gh CLI not found"
   if [[ $dry_run -eq 1 ]]; then
     printf '[dry-run] GitHub Release %s (%s): %d files\n' "$tag" "$gh_repo" "${#all_files[@]}"
+    return 0
+  fi
+  if gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1; then
+    printf 'Updating existing GitHub Release %s...\n' "$tag"
+    gh release upload "$tag" -R "$gh_repo" --clobber "${all_files[@]}"
   else
-    if gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1; then
-      printf 'Updating existing GitHub Release %s...\n' "$tag"
-      gh release upload "$tag" -R "$gh_repo" --clobber "${all_files[@]}"
-    else
-      notes_file=$(mktemp "${TMPDIR:-/tmp}/mydouyin-notes.XXXXXX")
-      trap 'rm -f "$notes_file"' EXIT
-      python3 - "$repo/CHANGELOG.md" "$version" "$public_url" > "$notes_file" <<'PY'
+    local notes_file
+    notes_file=$(mktemp "${TMPDIR:-/tmp}/mydouyin-notes.XXXXXX")
+    python3 - "$repo/CHANGELOG.md" "$version" "$public_url" > "$notes_file" <<'PY'
 import re, sys, pathlib
 changelog = pathlib.Path(sys.argv[1]).read_text() if pathlib.Path(sys.argv[1]).exists() else ""
 ver, url = sys.argv[2], sys.argv[3]
@@ -201,9 +235,34 @@ body = m.group(1).strip() if m else f"MyDouyin v{ver}"
 print(body)
 print(f"\n---\nCloudflare R2 加速源：`{url}/`")
 PY
-      printf 'Creating GitHub Release %s...\n' "$tag"
-      gh release create "$tag" -R "$gh_repo" --title "MyDouyin ${tag}" --notes-file "$notes_file" "${all_files[@]}"
-    fi
+    printf 'Creating GitHub Release %s...\n' "$tag"
+    local gh_rc=0
+    gh release create "$tag" -R "$gh_repo" --title "MyDouyin ${tag}" --notes-file "$notes_file" "${all_files[@]}" || gh_rc=$?
+    rm -f "$notes_file"
+    [[ $gh_rc -eq 0 ]] || return "$gh_rc"
+  fi
+}
+
+printf 'Publishing MyDouyin %s from %s\n' "$tag" "$release_dir"
+printf '  Immutable files: %d\n' "${#immutable_files[@]}"
+printf '  Mutable files:   %d\n' "${#mutable_files[@]}"
+printf '  GitHub only:     %d\n' "${#github_files[@]}"
+
+if [[ $dry_run -eq 0 && $github_only -eq 0 && $r2_only -eq 0 ]]; then
+  publish_r2 &
+  r2_pid=$!
+  publish_github &
+  gh_pid=$!
+  pub_rc=0
+  wait "$r2_pid" || pub_rc=1
+  wait "$gh_pid" || pub_rc=1
+  [[ $pub_rc -eq 0 ]] || exit "$pub_rc"
+else
+  if [[ $github_only -eq 0 ]]; then
+    publish_r2
+  fi
+  if [[ $r2_only -eq 0 ]]; then
+    publish_github
   fi
 fi
 

@@ -121,6 +121,7 @@ type tvPlayer struct {
 	liveList     ui.ListState
 
 	cues       []tvbox.SubtitleCue
+	cueIndex   tvbox.SubtitleIndex
 	subIdx     int // -1 off
 	subLoading bool
 	subGen     int
@@ -871,6 +872,7 @@ func (a *app) tvPlayEpisodeCore(tp *tvPlayer, routeIdx, epIdx int, resume time.D
 	tp.wantRoute, tp.wantEp = tp.detail.Routes[routeIdx].Flag, epIdx
 	tp.res, tp.streamIdx = nil, 0
 	tp.cues, tp.subIdx, tp.subLoading = nil, -1, false
+	tp.cueIndex = tvbox.SubtitleIndex{}
 	tp.subGen++
 	tp.errMsg, tp.finished, tp.paused, tp.dragging = "", false, false, false
 	tp.hintDismissed = false
@@ -1368,6 +1370,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 	t := a.tv
 	tp.subGen++
 	tp.cues, tp.subLoading = nil, false
+	tp.cueIndex = tvbox.SubtitleIndex{}
 	if t == nil || t.svc == nil || tp.res == nil || idx < 0 || idx >= len(tp.res.Subs) {
 		tp.subIdx = -1
 		return
@@ -1380,6 +1383,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tvRequestTimeout)
 		cues, err := svc.FetchSubtitle(ctx, track, hdrs)
+		index := tvbox.IndexSubtitles(cues)
 		cancel()
 		a.post(func() {
 			if a.tv != t || tp.subGen != gen {
@@ -1390,7 +1394,7 @@ func (a *app) tvLoadSubtitle(tp *tvPlayer, idx int) {
 				a.toast = "字幕加载失败：" + err.Error()
 				return
 			}
-			tp.cues = cues
+			tp.cues, tp.cueIndex = cues, index
 		})
 	}()
 }
@@ -1731,7 +1735,7 @@ func (a *app) tvSubtitleOverlay(c *ui.Context, tp *tvPlayer, at time.Duration, b
 	if tp.subIdx < 0 || len(tp.cues) == 0 || a.clear {
 		return
 	}
-	text := tvbox.ActiveSubtitle(tp.cues, at)
+	text := tp.cueIndex.Active(at)
 	if text == "" {
 		return
 	}
@@ -2056,6 +2060,7 @@ func (a *app) tvProgress(c *ui.Context, tp *tvPlayer, at, dur time.Duration) {
 	px, _, over := bar.PointerPosition()
 	hot := over || tp.dragging
 	pointer := onOff(tp.dragging, tp.dragAt, frac(px))
+	accent := pal.accent
 	bar.Draw(func(p *ui.Painter, rect ui.Rect) {
 		f := float32(0)
 		switch {
@@ -2074,7 +2079,7 @@ func (a *app) tvProgress(c *ui.Context, tp *tvPlayer, at, dur time.Duration) {
 		if hot && !tp.dragging && pointer > f {
 			p.Fill(ui.Rect{X: rect.X, Y: y, W: rect.W * pointer, H: h}, ui.RGBA(255, 255, 255, 0.5), h/2)
 		}
-		p.Fill(ui.Rect{X: rect.X, Y: y, W: rect.W * f, H: h}, pal.accent, h/2)
+		p.Fill(ui.Rect{X: rect.X, Y: y, W: rect.W * f, H: h}, accent, h/2)
 		if hot {
 			const k = 13
 			p.Fill(ui.Rect{X: rect.X + rect.W*f - k/2, Y: y + h/2 - k/2, W: k, H: k}, white, k/2)
@@ -2379,7 +2384,7 @@ func (a *app) tvCastMenu(c *ui.Context, tp *tvPlayer) {
 		}
 		if srv := a.comp.srv; srv != nil && srv.Online() > 0 && choice(c.Key("tv-handoff"), "发送到客厅 MyDouyin TV", false).Clicked() {
 			tp.castOpen = false
-			a.tvSendToLivingRoom(tp)
+			a.tvSendToLivingRoom(tp, srv.Handoff)
 		}
 		if tp.cast != nil && choice(c, "断开投屏", false).Clicked() {
 			tp.castOpen = false
@@ -2509,12 +2514,13 @@ func (a *app) tvVolumeButton(c *ui.Context, tp *tvPlayer) {
 		if sl.Changed() {
 			a.setVolume(v, false)
 		}
+		accent := pal.accent
 		sl.Draw(func(p *ui.Painter, rect ui.Rect) {
 			top, foot := rect.Y+knob/2, rect.Y+rect.H-knob/2
 			x := rect.X + (rect.W-track)/2
 			y := foot - (foot-top)*float32(v)
 			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, pal.accent, track/2)
+			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
 			p.Fill(ui.Rect{X: rect.X + (rect.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
 		m := iconButton(c.Key("tv-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)

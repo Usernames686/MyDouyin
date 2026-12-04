@@ -147,7 +147,9 @@ func (a *app) ensureEmojis() {
 			applyEmojiAliases(m)
 			a.emojiList = list
 			a.emoji = m
-			a.emojiCache = nil // and with it the bullet comments shaped without these emoji
+			a.emojiCache = nil
+			a.dmShapes = danmakuShapeCache{}
+			a.clearDanmakuCanvases()
 		})
 	}()
 }

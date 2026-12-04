@@ -308,6 +308,7 @@ func TestForgetRecentSearches(t *testing.T) {
 // Every mode's dock carries the same 历史 entry: MyBili's opens the shared
 // panel over Bilibili's own pages, and Escape puts it away.
 func TestBiliDockOpensHubHistory(t *testing.T) {
+	t.Parallel()
 	svc := &stubBiliService{recommendFn: func(context.Context, int) ([]bili.Video, error) {
 		return []bili.Video{{AID: 1, BVID: "BV1aa411c7m1", CID: 11, Title: "B站推荐视频"}}, nil
 	}}

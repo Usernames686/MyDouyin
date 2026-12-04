@@ -145,16 +145,11 @@ func (c *Core) health(*http.Request) (any, error) {
 	}, nil
 }
 
-// modeInfo is m's card; building its client is what tells whether it is
-// signed in, so an unbuilt mode answers from its static card only.
-func (c *Core) modeInfo(ctx context.Context, m Mode, build bool) ModeInfo {
+// modeInfo is m's card; its client tells whether it is signed in, so a mode
+// neither built nor with a saved login answers from its static card only.
+func (c *Core) modeInfo(ctx context.Context, m Mode) ModeInfo {
 	info := modeMeta[m]
-	var a adapter
-	if build {
-		a, _ = c.modeLocked(m)
-	} else {
-		a = c.modes[m].loaded()
-	}
+	a := c.signInMode(m)
 	if a == nil {
 		info.Ready = true
 		info.NeedsProxy = m == ModeYouTube || m == ModeTikTok
@@ -168,7 +163,7 @@ func (c *Core) modeInfo(ctx context.Context, m Mode, build bool) ModeInfo {
 func (c *Core) listModes(r *http.Request) (any, error) {
 	out := make([]ModeInfo, 0, len(modes))
 	for _, m := range modes {
-		out = append(out, c.modeInfo(r.Context(), m, false))
+		out = append(out, c.modeInfo(r.Context(), m))
 	}
 	return map[string]any{"modes": out}, nil
 }
@@ -224,17 +219,16 @@ func (c *Core) fillResume(m Mode, d *Detail) {
 	if d.ResumePositionSec > 0 || d.Card.ID == "" {
 		return
 	}
-	for _, it := range c.env.hub.Recent(0) {
-		if it.Source == hubSource(m) && it.ID == d.Card.ID {
-			d.ResumePositionSec = int(it.Progress.Seconds())
-			for _, rt := range d.Routes {
-				for _, ep := range rt.Episodes {
-					if (it.Ref != 0 && ep.Ref == it.Ref) || (it.Ref == 0 && it.Episode > 0 && ep.Index == it.Episode-1) {
-						d.ResumeRouteID, d.ResumeEpisodeIndex = rt.ID, ep.Index
-					}
-				}
+	it, ok := c.env.hub.Get(hubSource(m), d.Card.ID)
+	if !ok {
+		return
+	}
+	d.ResumePositionSec = int(it.Progress.Seconds())
+	for _, rt := range d.Routes {
+		for _, ep := range rt.Episodes {
+			if (it.Ref != 0 && ep.Ref == it.Ref) || (it.Ref == 0 && it.Episode > 0 && ep.Index == it.Episode-1) {
+				d.ResumeRouteID, d.ResumeEpisodeIndex = rt.ID, ep.Index
 			}
-			return
 		}
 	}
 }
@@ -621,7 +615,7 @@ func (c *Core) deleteHistory(r *http.Request) (any, error) {
 func (c *Core) authStatus(r *http.Request) (any, error) {
 	out := map[Mode]AuthState{}
 	for _, m := range modes {
-		if a := c.modes[m].loaded(); a != nil {
+		if a := c.signInMode(m); a != nil {
 			out[m] = a.Auth(r.Context())
 		} else {
 			out[m] = AuthState{}

@@ -30,6 +30,7 @@ func pointerOn(fl dmFlying) dmPointer { return dmPointer{x: fl.x + 10, y: fl.y +
 // stood, not from where its time would have it, and once it has crossed
 // nothing of it is kept.
 func TestDanmakuHoverHolds(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	s := &slot{danmaku: []dy.Danmaku{{At: 0, Text: "旁边飞过"}, {At: 100 * time.Millisecond, Text: "停一下看看"}}}
 	fly := hoverFly(a, &s.dm, &s.danmaku)
@@ -63,6 +64,7 @@ func TestDanmakuHoverHolds(t *testing.T) {
 // vanish: moved to the nearest lane clear for it, not over the other; one
 // setting off after it was let go keeps clear of where it is.
 func TestDanmakuHoverLetGoFliesAcross(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	list := []dy.Danmaku{{At: 0, Text: "第一条弹幕"}, {At: 2 * time.Second, Text: "第二条弹幕"}}
 	fly := hoverFly(a, &dmField{}, &list)
@@ -104,6 +106,7 @@ func TestDanmakuHoverLetGoFliesAcross(t *testing.T) {
 // In the player, resting the pointer on a flying comment holds it there on a
 // pill as the video plays on; moving off, it flies on from there.
 func TestDanmakuHoverInPlayer(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 1)
 	s := p.list[0]
 	s.v = dy.Video{ID: "v", Author: "作者", Duration: time.Minute}
@@ -112,6 +115,7 @@ func TestDanmakuHoverInPlayer(t *testing.T) {
 	s.danmaku = []dy.Danmaku{{At: 0, Text: "停下来让我看清楚这一条"}}
 	a := withRoots(&app{pages: []*page{p}})
 	tt := newTester(a)
+	a.now = tt.Now
 	tt.Frame()
 	scale := float32(tt.Image().Rect.Dx()) / 1100
 	// shown is where the layer paints, in DIPs: what differs with comments off

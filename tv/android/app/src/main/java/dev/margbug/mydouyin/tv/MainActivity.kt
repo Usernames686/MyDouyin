@@ -1,22 +1,34 @@
 package dev.margbug.mydouyin.tv
 
+import android.app.UiModeManager
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.lifecycleScope
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
+import dev.margbug.mydouyin.tv.ui.LocalIsTv
+import dev.margbug.mydouyin.tv.ui.Page
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val vm: AppViewModel by viewModels()
+    private val isTv by lazy {
+        val mode = getSystemService(UiModeManager::class.java)?.currentModeType
+        mode == Configuration.UI_MODE_TYPE_TELEVISION || !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+    }
 
     /** Key codes whose DOWN the state machine took; their UP must not reach Compose or onBackPressed. */
     private val swallowed = HashSet<Int>()
@@ -24,7 +36,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        setContent { AppRoot(vm) }
+        if (isTv) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            @Suppress("DEPRECATION")
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        setContent {
+            CompositionLocalProvider(LocalIsTv provides isTv) {
+                if (!isTv) BackHandler {
+                    vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN))
+                    vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.UP))
+                }
+                AppRoot(vm)
+            }
+        }
         lifecycleScope.launch { vm.exitRequests.collect { finish() } }
         lifecycleScope.launch {
             vm.injectKeys.collect { name ->
@@ -39,6 +66,9 @@ class MainActivity : ComponentActivity() {
     /** Every key passes the remote state machine first; what it does not consume goes to Compose focus. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        if (!isTv && (code == KeyEvent.KEYCODE_BACK || vm.page == Page.SEARCH && event.isPrintingKey)) {
+            return super.dispatchKeyEvent(event)
+        }
         if (code in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && vm.onDigit((code - KeyEvent.KEYCODE_0).toString())) {
                 swallowed += code

@@ -96,4 +96,57 @@ remaining=("$repo"/build.noindex/release-*)
 # 5. --prune-only succeeds cleanly on an empty build.noindex (Bash 3.2 set -u safe).
 MYDOUYIN_REPO="$repo" "$build_script" --prune-only
 
+publish_script="$script_dir/publish-release.sh"
+pub_rel="$tmp/release-0.2.99"
+mkdir -p "$pub_rel"
+for i in 1 2 3 4; do
+  printf 'archive-%d\n' "$i" >"$pub_rel/mydouyin-0.2.99-part${i}.tar.gz"
+done
+printf '{"version":"0.2.99"}\n' >"$pub_rel/update-darwin-arm64.json"
+printf 'deadbeef  mydouyin-0.2.99-part1.tar.gz\n' >"$pub_rel/SHA256SUMS"
+
+pub_log="$tmp/publish.log"
+cat >"$fake_bin/wrangler" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ $1 == "whoami" ]] && exit 0
+sleep 0.05
+if [[ ${MOCK_WRANGLER_FAIL:-0} == 1 && "$*" == *"part2"* ]]; then
+  exit 1
+fi
+ts=$(python3 -c 'import time; print(f"{time.time():.6f}")')
+printf '%s %s\n' "$ts" "$*" >>"$MOCK_PUB_LOG"
+EOF
+cat >"$fake_bin/gh" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+[[ $2 == "view" ]] && exit 0
+printf 'GH %s %s\n' "$1" "$2" >>"$MOCK_PUB_LOG"
+EOF
+chmod +x "$fake_bin/wrangler" "$fake_bin/gh"
+
+: >"$pub_log"
+if PATH="$fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" MOCK_WRANGLER_FAIL=1 \
+    "$publish_script" --no-site --jobs 4 "$pub_rel" >/dev/null 2>&1; then
+  echo "expected failed R2 upload to exit non-zero" >&2
+  exit 1
+fi
+if grep -q "no-cache" "$pub_log"; then
+  echo "mutable manifests must not upload when an immutable upload fails" >&2
+  exit 1
+fi
+
+: >"$pub_log"
+PATH="$fake_bin:$PATH" MYDOUYIN_REPO="$repo" MOCK_PUB_LOG="$pub_log" \
+  "$publish_script" --no-site --jobs 4 "$pub_rel" >/dev/null
+python3 - "$pub_log" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+imm = [float(l.split()[0]) for l in lines if "immutable" in l]
+mut = [float(l.split()[0]) for l in lines if "no-cache" in l]
+gh = [l for l in lines if l.startswith("GH ")]
+assert len(imm) == 4 and len(mut) == 2 and len(gh) == 1, lines
+assert max(imm) <= min(mut), f"immutable {max(imm)} finished after mutable {min(mut)}"
+PY
+
 echo "PASS: test-build-release.sh"

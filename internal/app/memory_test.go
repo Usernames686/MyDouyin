@@ -19,6 +19,7 @@ import (
 // Opt-in comparison with the previous implementation: identical local video,
 // four feed entries, actual decoding and rendering, and the same navigation.
 func TestPlaybackMemory(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("DY_MEMORY_MP4")
 	if path == "" {
 		t.Skip("DY_MEMORY_MP4 not set")

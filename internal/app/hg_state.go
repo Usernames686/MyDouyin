@@ -250,6 +250,9 @@ type hgApp struct {
 	trackTab    int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
 	trackPicked bool // the user tapped a tab; until then an empty 我的追剧 yields to 最近观看
 	trackList   ui.ListState
+	trackRev    uint64
+	resRev      uint64
+	trackCache  hgTrackCache
 
 	// Reservations of series to come, and the check whether they are out.
 	res          *hg.ReservationStore
@@ -623,7 +626,7 @@ func (a *app) hgSelectDiscoverChannel(ch string) {
 }
 
 func (a *app) hgPrefetchDiscoverCovers(h *hgApp, channel string) {
-	if h == nil || h.img == nil {
+	if a.mode != modeHongguo || h == nil || h.img == nil {
 		return
 	}
 	l := h.discoverList(channel)
@@ -1253,7 +1256,7 @@ func (a *app) hgPrefetchDetailTargetEpisode(p *hgPage) {
 	p.prefetchEpID = ep.ID
 	p.prefetchBusy = true
 	gen, epID, svc, quality := p.prefetchGen, ep.ID, h.svc, a.quality
-	prewarm := a.win != nil && a.openHGStream == nil
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
 		pb, err := svc.ResolvePlayback(ctx, epID)
@@ -1528,6 +1531,7 @@ func (a *app) hgSetFavorite(series hg.Series, on bool) {
 		return
 	}
 	if h.hist.IsFavorited(series.ID) != on {
+		h.trackRev++
 		if _, err := h.hist.ToggleFavorite(series); err != nil {
 			a.toast = "追剧操作失败：" + err.Error()
 			return
@@ -1542,6 +1546,7 @@ func (a *app) hgRemoveHistory(seriesID string) {
 	if h.hist == nil || seriesID == "" {
 		return
 	}
+	h.trackRev++
 	if err := h.hist.RemoveHistory(seriesID); err != nil {
 		a.toast = "删除观看记录失败：" + err.Error()
 		return

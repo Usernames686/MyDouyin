@@ -964,6 +964,20 @@ func TestVideosCommentSearchPrompt(t *testing.T) {
 	}
 }
 
+func TestVideosRecommendationStatus(t *testing.T) {
+	const play = `"video":{"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}}`
+	for _, status := range []int{0, 1, 2} {
+		var list awemeList
+		raw := fmt.Sprintf(`{"aweme_list":[{"aweme_id":"v","user_recommend_status":%d,%s}]}`, status, play)
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			t.Fatal(err)
+		}
+		if vs := videos(list.List); len(vs) != 1 || vs[0].Recommended != (status == 2) {
+			t.Errorf("user_recommend_status %d decoded to %+v", status, vs)
+		}
+	}
+}
+
 func TestVideosLoudness(t *testing.T) {
 	const play = `"play_addr":{"url_list":["https://example.org/aweme/v1/play?id=a"]}`
 	for _, tc := range []struct {

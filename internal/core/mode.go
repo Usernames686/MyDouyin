@@ -131,6 +131,18 @@ var modeMeta = map[Mode]ModeInfo{
 	ModeTikTok:  {ID: ModeTikTok, Name: "MyTikTok", Label: "TikTok", AccentColor: "#25F4EE", IsVertical: true},
 }
 
+// sessionFiles is where each mode that signs in keeps its login, relative to
+// the config dir (os.UserConfigDir()), as on the desktop. A login listing
+// builds a mode not yet entered only when its file is there.
+var sessionFiles = map[Mode]string{
+	ModeBili:    "Douyin/bilibili-session.json",
+	ModeHongguo: "Douyin/hongguo-session.json",
+	ModeRenren:  "Douyin/renren-session.json",
+	ModeYouTube: "Douyin/youtube-session.json",
+	ModeDouyin:  "Douyin/cookies.json",
+	ModeTikTok:  "TikTok/cookies.json",
+}
+
 // hubSource maps a mode to the hub's source; they share their ids.
 func hubSource(m Mode) hub.Source { return hub.Source(m) }
 

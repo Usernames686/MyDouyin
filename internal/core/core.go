@@ -238,6 +238,24 @@ func (c *Core) resetModes() {
 	}
 }
 
+// signInMode is m's adapter for reporting its login: the built one, else
+// one built now if m has a login saved, else nil. After a restart only the
+// mode opened is built, and the others still show their logins.
+func (c *Core) signInMode(m Mode) adapter {
+	if a := c.modes[m].loaded(); a != nil {
+		return a
+	}
+	f, ok := sessionFiles[m]
+	if !ok {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(c.env.profileDir), filepath.FromSlash(f))); err != nil {
+		return nil
+	}
+	a, _ := c.modeLocked(m)
+	return a
+}
+
 // addSession keeps s and releases the sessions it pushes out.
 func (c *Core) addSession(s *PlayScope) {
 	c.mu.Lock()

@@ -225,6 +225,27 @@ func (a *app) prefetchPhotos(s *slot) {
 	}
 }
 
+// syncPhotos releases the full-resolution photo cache once the current short
+// video is no longer a 图文 post (nor is the next item about to preload one,
+// nor is the photo lightbox viewing from it).
+func (a *app) syncPhotos(p *page) {
+	if a.photos == nil || len(a.photos.m) == 0 {
+		return
+	}
+	if a.picViewer.open && a.picViewer.img == a.photos {
+		return
+	}
+	if p != nil && p.plays() {
+		if p.idx >= 0 && p.idx < len(p.list) && p.list[p.idx].v.IsAlbum() {
+			return
+		}
+		if p.idx+1 >= 0 && p.idx+1 < len(p.list) && p.list[p.idx+1].v.IsAlbum() {
+			return
+		}
+	}
+	a.photos.clear()
+}
+
 // refreshPhotos reads s's post again once its picture shown failed.
 func (a *app) refreshPhotos(s *slot) {
 	if ph, _ := s.photoAt(); a.photoFailed(ph) {

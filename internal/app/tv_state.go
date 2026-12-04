@@ -229,6 +229,7 @@ type tvApp struct {
 	liveGen      int
 	liveGroupIdx int
 	liveFilter   string
+	liveFiltered tvLiveFilterCache
 	liveFilterBx ui.Handle
 	liveList     ui.ListState
 
@@ -879,6 +880,7 @@ func (t *tvApp) resetSite() {
 func (t *tvApp) resetLive() {
 	t.liveGen++
 	t.liveGroups = nil
+	t.liveFiltered = tvLiveFilterCache{}
 	t.liveLoading, t.liveLoaded, t.liveErr = false, false, ""
 	t.liveGroupIdx = 0
 	t.liveFilter = ""
@@ -2393,13 +2395,22 @@ func (a *app) tvLoadLive(idx int) {
 			}
 			t.liveLoaded = true
 			t.liveGroups = groups
+			t.liveFiltered = tvLiveFilterCache{}
 		})
 	}()
+}
+
+type tvLiveFilterCache struct {
+	filter   string
+	channels []tvbox.LiveChannel
 }
 
 // liveChannels are the active group's channels matching the filter, or every
 // group's when a filter is typed.
 func (t *tvApp) liveChannels() []tvbox.LiveChannel {
+	if t.liveFilter != "" && t.liveFiltered.filter == t.liveFilter {
+		return t.liveFiltered.channels
+	}
 	q := strings.ToLower(strings.TrimSpace(t.liveFilter))
 	if q == "" {
 		if t.liveGroupIdx >= 0 && t.liveGroupIdx < len(t.liveGroups) {
@@ -2415,6 +2426,7 @@ func (t *tvApp) liveChannels() []tvbox.LiveChannel {
 			}
 		}
 	}
+	t.liveFiltered = tvLiveFilterCache{filter: t.liveFilter, channels: out}
 	return out
 }
 

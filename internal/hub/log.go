@@ -96,6 +96,7 @@ func OpenLog(path string) (*Log, error) {
 		l.watched[it.Key()] = it
 	}
 	l.searches = f.Searches
+	sort.SliceStable(l.searches, func(i, j int) bool { return l.searches[i].At.After(l.searches[j].At) })
 	for src, t := range f.Cleared {
 		l.cleared[src] = t
 	}
@@ -112,22 +113,38 @@ func OpenLog(path string) (*Log, error) {
 // the earlier progress only when this record has none), plus any metadata the
 // earlier record had and this lacks.
 func (l *Log) Record(it Item) {
-	if l == nil || it.ID == "" {
+	l.RecordBatch([]Item{it})
+}
+
+// RecordBatch merges a sync payload and trims the timeline once.
+func (l *Log) RecordBatch(items []Item) {
+	if l == nil || len(items) == 0 {
 		return
 	}
-	at := it.WatchedAt
-	if at.IsZero() {
-		at = l.now()
-	}
-	it.WatchedAt = at
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	changed := false
+	for _, it := range items {
+		if it.ID != "" && l.recordLocked(it) {
+			changed = true
+		}
+	}
+	if changed {
+		l.pruneLocked()
+		l.scheduleLocked()
+	}
+}
+
+func (l *Log) recordLocked(it Item) bool {
+	if it.WatchedAt.IsZero() {
+		it.WatchedAt = l.now()
+	}
 	key := it.Key()
 	if _, hidden := l.hidden[key]; hidden {
 		if fp, ok := l.forgottenAt[key]; ok &&
 			it.Episode == fp.episode &&
 			(it.Progress-fp.progress).Abs() < time.Second {
-			return
+			return false
 		}
 	}
 	if old, ok := l.watched[key]; ok {
@@ -136,8 +153,18 @@ func (l *Log) Record(it Item) {
 	l.watched[key] = it
 	delete(l.hidden, key)
 	delete(l.forgottenAt, key)
-	l.pruneLocked()
-	l.scheduleLocked()
+	return true
+}
+
+// Get returns the current record for a source and ID.
+func (l *Log) Get(source Source, id string) (Item, bool) {
+	if l == nil {
+		return Item{}, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	it, ok := l.watched[Item{Source: source, ID: id}.Key()]
+	return it, ok
 }
 
 // Recent is the timeline, newest first, up to limit (all when 0).
@@ -170,7 +197,11 @@ func (l *Log) RecordSearch(q string, source Source) {
 			break
 		}
 	}
-	l.searches = append([]Query{{Text: q, Source: source, At: l.now()}}, l.searches...)
+	query := Query{Text: q, Source: source, At: l.now()}
+	i := sort.Search(len(l.searches), func(i int) bool { return !l.searches[i].At.After(query.At) })
+	l.searches = append(l.searches, Query{})
+	copy(l.searches[i+1:], l.searches[i:])
+	l.searches[i] = query
 	if len(l.searches) > maxSearches {
 		l.searches = l.searches[:maxSearches]
 	}
@@ -278,12 +309,10 @@ func (l *Log) Searches(limit int) []Query {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	out := append([]Query(nil), l.searches...)
-	sort.SliceStable(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	if limit > 0 && limit < len(l.searches) {
+		return append([]Query(nil), l.searches[:limit]...)
 	}
-	return out
+	return append([]Query(nil), l.searches...)
 }
 
 // Flush writes anything still owed to disk.

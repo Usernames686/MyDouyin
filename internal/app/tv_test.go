@@ -437,6 +437,7 @@ var (
 )
 
 func TestTVModeWiring(t *testing.T) {
+	t.Parallel()
 	for _, s := range []string{"tvbox", "TV", " mytv "} {
 		if got := parseAppMode(s); got != modeTVBox {
 			t.Fatalf("parseAppMode(%q) = %v", s, got)
@@ -464,6 +465,7 @@ func TestTVModeWiring(t *testing.T) {
 // Importing a subscription from the onboarding card loads the config, picks
 // the first supported site, its home, and a category with filters.
 func TestTVImportBrowseCategoryAndFilter(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -510,6 +512,7 @@ func TestTVImportBrowseCategoryAndFilter(t *testing.T) {
 
 // Search streams hits per site and filters by site pill.
 func TestTVAggregatedSearch(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.hits = []tvbox.SearchHit{
 		{SiteKey: "alist", SiteName: "Alist T4", Items: []tvbox.Vod{{ID: "a1", Title: "繁花"}, {ID: "a2", Title: "繁花 4K"}}},
@@ -539,6 +542,7 @@ func TestTVAggregatedSearch(t *testing.T) {
 // folder in 片库 rather than as a video; its path goes back up, and a file
 // inside plays.
 func TestTVFolderBrowsing(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.home.Items = []tvbox.Vod{{ID: "/每日更新", Title: "每日更新", Folder: true}}
 	svc.pages["/每日更新"] = []tvbox.Vod{{ID: "/每日更新/剧A", Title: "剧A", Folder: true}}
@@ -577,6 +581,7 @@ func TestTVFolderBrowsing(t *testing.T) {
 // Holding a poster down, or right-clicking it, searches its title across
 // sources instead of opening it, as TVBox does on Android.
 func TestTVPosterLongPressSearchesTitle(t *testing.T) {
+	t.Parallel()
 	for _, right := range []bool{false, true} {
 		svc := newFakeTVService()
 		a, tt, _ := newTVTestApp(t, svc)
@@ -593,7 +598,7 @@ func TestTVPosterLongPressSearchesTitle(t *testing.T) {
 			x, y := r.X+r.W/2, r.Y+r.H/2
 			tt.Press(x, y)
 			tvFrames(a, tt, 1)
-			tv.posterPress.since = time.Now().Add(-tvLongPressDelay) // the half-second hold
+			tt.Advance(tvLongPressDelay)
 			tvFrames(a, tt, 1)
 			tt.Release(x, y)
 		}
@@ -607,6 +612,7 @@ func TestTVPosterLongPressSearchesTitle(t *testing.T) {
 // Right-clicking a poster in the search results searches again from inside
 // the results list, which must not tear down the list mid-frame.
 func TestTVRightClickInSearchResultsSearchesAgain(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.hits = []tvbox.SearchHit{{SiteKey: "cms", SiteName: "量子CMS", Items: []tvbox.Vod{{ID: "c1", Title: "复仇者联盟"}, {ID: "c2", Title: "复仇者联盟2"}}}}
 	a, tt, _ := newTVTestApp(t, svc)
@@ -631,6 +637,7 @@ func TestTVRightClickInSearchResultsSearchesAgain(t *testing.T) {
 // Opening a VOD resolves the first route's episode with its headers, loads
 // the Chinese subtitle, saves progress, and moves to the next episode at the end.
 func TestTVPlayEpisodeSubtitleCheckpointAutoNext(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, opened := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -671,6 +678,7 @@ func TestTVPlayEpisodeSubtitleCheckpointAutoNext(t *testing.T) {
 // A hub history entry opens MyTV at its saved route, episode and position,
 // waiting for the subscription to load first.
 func TestTVHubProviderAndOpenItem(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, opened := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -722,6 +730,7 @@ func TestTVHubProviderAndOpenItem(t *testing.T) {
 // the one 外部播放 uses and stays after a restart; once its file is gone it
 // drops out.
 func TestTVCustomExternalPlayer(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, _, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -822,6 +831,7 @@ func TestTVExternalPlayerHandoff(t *testing.T) {
 // player without opening the built-in one, stays handed off across a mode
 // switch, switches back on request, and live channels still play built in.
 func TestTVDefaultExternalPlayer(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.play.Headers, svc.play.Subs = nil, nil
 	a, tt, opened := newTVTestApp(t, svc)
@@ -888,6 +898,7 @@ func TestTVDefaultExternalPlayer(t *testing.T) {
 // A missing or failing external player falls back to the built-in one, but
 // the failure of a launch the user has moved on from changes nothing.
 func TestTVDefaultExternalPlayerFallback(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.play.Headers, svc.play.Subs = nil, nil
 	a, tt, opened := newTVTestApp(t, svc)
@@ -933,6 +944,7 @@ func TestTVDefaultExternalPlayerFallback(t *testing.T) {
 // A live channel opens as a live stream, falls over to its next line when one
 // fails, and switches lines by hand.
 func TestTVLivePlaybackFailover(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, opened := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -965,6 +977,7 @@ func TestTVLivePlaybackFailover(t *testing.T) {
 // on disk, real media.ExposeProxy, and a real local HTTP server mimicking
 // alist-tvbox's /t4/{t4token} API + header-protected MP4 + SRT subtitle + M3U live.
 func TestTVRealEndToEndAlistT4Flow(t *testing.T) {
+	t.Parallel()
 	mp4Bytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "silent.mp4"))
 	if err != nil {
 		t.Fatalf("read silent.mp4: %v", err)
@@ -1133,6 +1146,7 @@ func TestTVRealEndToEndAlistT4Flow(t *testing.T) {
 // With no source, MyTV opens on 发现: shelves and moods load Douban picks,
 // and a poster asks for a source, then searches for it once one is added.
 func TestTVDiscoverAndMoodSearch(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.disc = map[string][]tvbox.DiscoverItem{
 		"movie_hot": {{ID: "d1", Source: "douban", Title: "流浪地球2", Score: "8.3", Year: "2023"}},
@@ -1182,6 +1196,7 @@ func TestTVDiscoverAndMoodSearch(t *testing.T) {
 // 同片归并 folds one title from two sites into a card with 2 个片源; the player
 // lists both, and switching keeps the episode.
 func TestTVMergedSearchAndSwitchAltSource(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.hits = []tvbox.SearchHit{
 		{SiteKey: "alist", SiteName: "Alist T4", Items: []tvbox.Vod{{ID: "a1", Title: "漫长的季节"}}},
@@ -1255,6 +1270,7 @@ func TestTVMergedSearchAndSwitchAltSource(t *testing.T) {
 // breadcrumb, and plays a file with its auth header and sibling subtitle;
 // global search finds its files too.
 func TestTVRemoteLibraryBrowseAndPlay(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	movie := tvbox.RemoteEntry{Path: "/影视/电影/星际穿越.2014.mkv", Name: "星际穿越.2014.mkv", Size: 3_650_722_201}
 	svc.remote = map[string][]tvbox.RemoteEntry{
@@ -1344,6 +1360,7 @@ func TestTVRemoteLibraryBrowseAndPlay(t *testing.T) {
 // 一键测速 fills latencies as sites answer; HLS 去广告 reaches the stream
 // options of VOD only, and persists.
 func TestTVSiteProbeAndFilterAds(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.probeMs = map[string]int{"alist": 72}
 	a, tt, opened := newTVTestApp(t, svc)
@@ -1393,6 +1410,7 @@ func TestTVSiteProbeAndFilterAds(t *testing.T) {
 // Picking another 仓库 of a multi-repo subscription, from the site menu or
 // from 片源管理, loads that repo; it used to crash MyTV (#87).
 func TestTVSwitchDepot(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.cfg.Depots = []tvbox.Depot{{Name: "仓库甲", URL: "http://repo/a"}, {Name: "仓库乙", URL: "http://repo/b"}, {Name: "仓库丙", URL: "http://repo/c"}}
 	svc.cfg.ActiveDepot = "http://repo/a"
@@ -1434,6 +1452,7 @@ func TestTVSwitchDepot(t *testing.T) {
 // Pasting 名称|接口地址 lines in 订阅管理 saves them as a config file that loads
 // like any subscription and survives a restart.
 func TestTVInlineTextConfigImport(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -1478,6 +1497,7 @@ func TestTVInlineTextConfigImport(t *testing.T) {
 // import works; OpenList remote library accepts bare host:port, browses, and
 // plays with sibling subtitle; VOD HLS ad burst is stripped via FilterAds proxy.
 func TestTVRealCineFlowEndToEnd(t *testing.T) {
+	t.Parallel()
 	var srvURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -1587,6 +1607,7 @@ func TestTVRealCineFlowEndToEnd(t *testing.T) {
 // the subscription in use stay as they were, and the error says in Chinese
 // what to fix.
 func TestTVBadSourcesLeaveWorkingOneInPlace(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/tv.json":
@@ -1715,6 +1736,7 @@ const tvTestScanHint = "网盘源需使用夸克APP扫码登录（扫了无反�
 // does: the code says which app scans it instead of toasting that every few
 // seconds, and once it expires the list it came from is back.
 func TestTVSpiderDialogsStackWithScanHint(t *testing.T) {
+	t.Parallel()
 	svc := &fakeTVUI{fakeTVService: newFakeTVService()}
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -1763,6 +1785,7 @@ func TestTVSpiderDialogsStackWithScanHint(t *testing.T) {
 // config center's login list and presses 我的夸父 for the user; closing the
 // dialogs once logged in plays again.
 func TestTVPlayQRLoginOffersRescan(t *testing.T) {
+	t.Parallel()
 	svc := &fakeTVUI{fakeTVService: newFakeTVService(), playGate: make(chan struct{}),
 		playErr: fmt.Errorf("%w: 未扫码登录无法观看", tvbox.ErrNoPlayableURL)}
 	svc.cfg.Sites = append(slices.Clone(tvTestSites), tvTestSpiders...)
@@ -1826,6 +1849,7 @@ func TestTVPlayQRLoginOffersRescan(t *testing.T) {
 // past the 清除…Cookie cards, and runs it, closing the dialog for the one the
 // spider opens.
 func TestTVNetdiskLoginRunsConfigCenterCard(t *testing.T) {
+	t.Parallel()
 	svc := &fakeTVUI{fakeTVService: newFakeTVService()}
 	svc.cfg.Sites = append(slices.Clone(tvTestSites), tvTestSpiders...)
 	svc.pages["2"] = []tvbox.Vod{
@@ -1850,6 +1874,7 @@ func TestTVNetdiskLoginRunsConfigCenterCard(t *testing.T) {
 // 片源管理 opens over an empty 片库, whose onboarding card has its own 添加订阅
 // form: the two forms show at once and must not share their fields.
 func TestTVSubDialogOverOnboarding(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newTVTestApp(t, newFakeTVService())
 	a.switchMode(modeTVBox)
 	a.tvSelectRoot(tvRootVod)
@@ -1862,6 +1887,7 @@ func TestTVSubDialogOverOnboarding(t *testing.T) {
 }
 
 func TestTVOneClickCineFlowSources(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -1913,6 +1939,7 @@ func (f *fakeHGVideoPlayer) setDur(d time.Duration) {
 // Searches land in the history newest first; on 发现 a tag searches again,
 // its × forgets it, and 清空 forgets them all, on disk too.
 func TestTVSearchHistoryCloud(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.disc = map[string][]tvbox.DiscoverItem{"movie_hot": {{ID: "d1", Source: "douban", Title: "流浪地球2"}}}
 	a, tt, _ := newTVTestApp(t, svc)
@@ -1963,6 +1990,7 @@ func TestTVSearchHistoryCloud(t *testing.T) {
 // moves to the next episode, which starts past the intro once; dragging back
 // into the intro stays there; the last episode plays its outro.
 func TestTVSkipIntroOutro(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, opened := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -2018,6 +2046,7 @@ func TestTVSkipIntroOutro(t *testing.T) {
 // does: a position saved at the very end starts over past the intro instead
 // of ending at once, and a resume seek the player dropped is sent again.
 func TestTVStartWaitsForDuration(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, opened := newTVTestApp(t, svc)
 	open := a.openTVStream
@@ -2068,6 +2097,7 @@ func TestTVStartWaitsForDuration(t *testing.T) {
 // frees the proxy and sends the new one; 断开投屏 and closing the player stop
 // the renderer and free the proxy.
 func TestTVCastSession(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, opened := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -2167,6 +2197,7 @@ func TestTVCastSession(t *testing.T) {
 // The wheel scrolls the 按站查看 search grid and the site's 推荐 grid: their
 // list state lives on across frames, not in a copy made while drawing.
 func TestTVGridsScrollWithWheel(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	var found, home []tvbox.Vod
 	for i := range 60 {
@@ -2212,6 +2243,7 @@ func TestTVGridsScrollWithWheel(t *testing.T) {
 // position with its headers, qualities and Chinese subtitle, and a failed
 // match leaves the playing stream alone.
 func TestTVMovy4KSwitch(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.everyfilm = &tvbox.EveryfilmMeta{TMDBID: "210024", IMDbID: "tt27349135"}
 	svc.movy = &tvbox.MovyResult{Provider: "Movy", Streams: []tvbox.MovyStream{
@@ -2290,6 +2322,7 @@ func TestTVMovy4KSwitch(t *testing.T) {
 // The 字幕 button shows for VOD without site subtitles; 在线搜索字幕 adds the
 // web's tracks once each, and a picked one loads without the stream's headers.
 func TestTVOnlineSubtitleSearch(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.play.Subs = nil
 	svc.onlineSubs = []tvbox.SubtitleTrack{
@@ -2343,6 +2376,7 @@ func TestTVOnlineSubtitleSearch(t *testing.T) {
 // 测试 checks the typed TMDB key without saving it; the verdict sits under the
 // field and goes away once the key is edited.
 func TestTVTMDBKeyTest(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -2386,6 +2420,7 @@ func tvLoads(svc *fakeTVService) int {
 // With the T3 engine ready, the backend lists type-3 sites: they browse,
 // join aggregated search and its site filter, and 订阅管理 counts them.
 func TestTVCompanionT3SitesVisible(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	spider := tvbox.Site{Key: "jar", Name: "JAR 站", Type: tvbox.SiteSpider, API: "csp_X", Jar: "./x.jar", Searchable: 1}
 	svc.cfg.Sites = append(slices.Clone(tvTestSites), spider)
@@ -2434,6 +2469,7 @@ func TestTVCompanionT3SitesVisible(t *testing.T) {
 // 启动引擎 starts the engine and reloads the subscription; 重载爬虫 and 停止
 // reach ResetCompanion and StopCompanion.
 func TestTVCompanionStartResetStop(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.compSt = tvbox.CompanionStatus{Installed: true, JavaPath: "/usr/bin/java", HasUnidbg: true}
 	svc.compNext = tvbox.CompanionStatus{Installed: true, Running: true, JavaPath: "/usr/bin/java", JavaVersion: "17.0.9",
@@ -2469,6 +2505,7 @@ func TestTVCompanionStartResetStop(t *testing.T) {
 // 保存配置 persists custom paths, re-detects with them and reloads; leaving
 // MyTV closes the engine.
 func TestTVCompanionSaveConfigAndClose(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -2509,6 +2546,7 @@ func TestTVCompanionSaveConfigAndClose(t *testing.T) {
 // The skipped-T3 banner starts installing the official engine package and
 // opens its settings, where the install shows live progress.
 func TestTVCompanionInstallFromBanner(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.installGate = make(chan struct{})
 	svc.compNext = tvbox.CompanionStatus{Installed: true, JavaPath: "/usr/bin/java", HasPyShell: true}
@@ -2540,6 +2578,7 @@ func TestTVCompanionInstallFromBanner(t *testing.T) {
 // and once installed with a local engine dir offers 更新引擎 which hot-restarts
 // the new engine and clears stale site errors without restarting the app.
 func TestTVCompanionOneClickInstall(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.compNext = tvbox.CompanionStatus{Installed: true, EngineDir: "/engine", JavaPath: "/engine/jre/bin/java"}
 	a, tt, _ := newTVTestApp(t, svc)
@@ -2600,6 +2639,7 @@ func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 // is missing overseas; 站内源 switches back at the same position, and the
 // 服务器 picker pins one node.
 func TestTVMovyNodeAndEpisodeCarry(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.everyfilm = &tvbox.EveryfilmMeta{TMDBID: "210024", IMDbID: "tt27349135"}
 	svc.movy = &tvbox.MovyResult{Provider: "Miami", Streams: []tvbox.MovyStream{
@@ -2710,6 +2750,7 @@ func TestTVMovyNodeAndEpisodeCarry(t *testing.T) {
 }
 
 func TestTVNeedsExternalPlayerAutoHandoff(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.play.Headers, svc.play.Subs = nil, nil
 	a, tt, _ := newTVTestApp(t, svc)
@@ -2745,6 +2786,7 @@ func TestTVNeedsExternalPlayerAutoHandoff(t *testing.T) {
 // A MyTV video Windows has no decoder for offers the free HEVC extension,
 // as 红果 does, and plays again once it is in.
 func TestTVOffersHEVCInstall(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	svc.play.Subs = nil
 	a, tt, opened := newTVTestApp(t, svc)
@@ -2777,6 +2819,7 @@ func TestTVOffersHEVCInstall(t *testing.T) {
 // it was made for, both inside its own item, however long the release: a
 // wrapped label used to spill over the items under it.
 func TestTVSubtitleMenuItemsKeepApart(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	zhRelease := "Marvel.Studios'.Avengers.Age.of.Ultron.2015.WEB-DSNP"
 	enRelease := "Avengers.Age.of.Ultron.2015.UHD.BluRay.2160p.DTS-HD.MA.7.1.HEVC.REMUX-FraMeSToR"
@@ -2829,6 +2872,7 @@ func TestTVSubtitleMenuItemsKeepApart(t *testing.T) {
 
 // 字幕大小 in the subtitle menu makes the subtitles larger, and is kept.
 func TestTVSubtitleSize(t *testing.T) {
+	t.Parallel()
 	svc := newFakeTVService()
 	a, tt, _ := newTVTestApp(t, svc)
 	a.switchMode(modeTVBox)
@@ -2861,6 +2905,7 @@ func TestTVSubtitleSize(t *testing.T) {
 }
 
 func TestTVExplainErrWindowsWinsock(t *testing.T) {
+	t.Parallel()
 	refused := fmt.Errorf("connectex: %w", syscall.Errno(10061))
 	if got := tvErrorText(refused); !strings.Contains(got, "拒绝连接") {
 		t.Fatalf("WSAECONNREFUSED = %q", got)

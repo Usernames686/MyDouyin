@@ -78,6 +78,32 @@ func unzipSubtitle(data []byte) ([]byte, string, bool) {
 
 // ActiveSubtitle joins the text of every cue showing at the given time.
 func ActiveSubtitle(cues []SubtitleCue, at time.Duration) string {
+	return activeSubtitle(cues, at)
+}
+
+// SubtitleIndex skips expired cues while retaining earlier cues that overlap.
+// The source cues must be sorted by start time as returned by ParseSubtitle.
+type SubtitleIndex struct {
+	cues []SubtitleCue
+	ends []time.Duration
+}
+
+func IndexSubtitles(cues []SubtitleCue) SubtitleIndex {
+	ends := make([]time.Duration, len(cues))
+	var latest time.Duration
+	for i, cue := range cues {
+		latest = max(latest, cue.End)
+		ends[i] = latest
+	}
+	return SubtitleIndex{cues: cues, ends: ends}
+}
+
+func (s SubtitleIndex) Active(at time.Duration) string {
+	i := sort.Search(len(s.ends), func(i int) bool { return s.ends[i] > at })
+	return activeSubtitle(s.cues[i:], at)
+}
+
+func activeSubtitle(cues []SubtitleCue, at time.Duration) string {
 	var lines []string
 	for _, c := range cues {
 		if c.Start > at {

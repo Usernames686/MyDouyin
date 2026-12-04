@@ -143,7 +143,7 @@ type rrHomeFeed struct {
 	loaded    bool
 	loading   bool
 	err       string
-	scroll    ui.ScrollState
+	list      ui.ListState
 	gen       int
 }
 
@@ -166,7 +166,7 @@ func (f *rrHomeFeed) reset() {
 	f.loaded = false
 	f.loading = false
 	f.err = ""
-	f.scroll = ui.ScrollState{}
+	f.list = ui.ListState{}
 }
 
 func (f *rrHomeFeed) appendSections(sections []rr.Section) int {

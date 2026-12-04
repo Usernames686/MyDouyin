@@ -264,6 +264,7 @@ func buildSynthDASHFiles() (videoFile, audioFile []byte, vInitR, vIdxR, aInitR, 
 }
 
 func TestParseSIDXInitAndMPEGTSMux(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitR, vIdxR, aInitR, aIdxR := buildSynthDASHFiles()
 
 	vi0, vi1, ok := ParseByteRange(vInitR)
@@ -356,6 +357,7 @@ func TestParseSIDXInitAndMPEGTSMux(t *testing.T) {
 }
 
 func TestDASHProxyHLSv7AndMPEGTSFailover(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitR, vIdxR, aInitR, aIdxR := buildSynthDASHFiles()
 	var failCalls atomic.Int32
 
@@ -628,6 +630,7 @@ func TestDASHProxyHLSv7AndMPEGTSFailover(t *testing.T) {
 }
 
 func TestStreamProxyMPDBridge(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitRange, vIndexRange, aInitRange, aIndexRange := buildSynthDASHFiles()
 
 	var srv *httptest.Server
@@ -861,6 +864,7 @@ func hlsByteRanges(t *testing.T, m3u8 string) (initRange [2]int64, segs [][2]int
 }
 
 func TestDASHFindsRangesInShortFile(t *testing.T) {
+	t.Parallel()
 	vFile, aFile, vInitR, _, _, _ := buildSynthDASHFiles()
 	cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": vFile, "/a.m4s": aFile})
 	base := registerTestDASH(t, cdn, &DASHSource{
@@ -904,6 +908,7 @@ func TestDASHFindsRangesInShortFile(t *testing.T) {
 }
 
 func TestDASHRejectsBadDecryptKey(t *testing.T) {
+	t.Parallel()
 	cdn := newDASHTestCDN(t, nil)
 	proxy := &streamProxy{routes: map[string]*proxyRoute{}, client: cdn.Client()}
 	for _, src := range []*DASHSource{
@@ -919,23 +924,34 @@ func TestDASHRejectsBadDecryptKey(t *testing.T) {
 
 func TestDASHCENCLevelDiagnostic(t *testing.T) {
 	key := []byte("0123456789abcdef")
-	video, _ := buildHongguoLikeDASH(t, key)
 	for _, tc := range []struct {
 		level byte
 		want  string
 	}{{120, "general_level_idc=120->120 rewrite=false"}, {186, "general_level_idc=186->153 rewrite=true"}} {
 		t.Run(tc.want, func(t *testing.T) {
 			diag := captureVideoDiag(t)
-			enc := bytes.Clone(video.enc)
-			i := bytes.Index(enc, []byte("hvcC"))
-			enc[i+4+12] = tc.level
-			cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": enc})
+			sps := append([]byte{0x42, 1}, bytes.Repeat([]byte{1}, 12)...)
+			sps = append(sps, tc.level)
+			entry := func(typ string, tail []byte) []byte {
+				b := synthHVC1Entry(typ, tail)
+				b[bytes.Index(b, []byte("hvcC"))+4+12] = tc.level
+				return b
+			}
+			video := buildCENCDASHFile(t, key, 1, 16000, entry, "hvc1", "encv", 0, 6, [][]synthSample{
+				{{dur: 16000, data: makeAVCCSample(sps)}},
+			})
+			cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": video.enc})
 			src := &DASHSource{Video: DASHTrack{URLs: []string{cdn.URL + "/v.m4s"}, DecryptKey: key}, ForceMuxedFMP4: true}
 			u, release, err := localProxy.registerOptions(t.Context(), "", StreamOptions{Client: cdn.Client(), DASH: src}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer release()
+			code, body := httpGetRange(t, strings.TrimSuffix(u, "stream.m3u8")+"seg_0.m4s", "")
+			sps[len(sps)-1] = min(tc.level, 153)
+			if code != http.StatusOK || !bytes.Contains(body, makeAVCCSample(sps)) {
+				t.Fatalf("muxed segment missing in-band SPS at level %d (HTTP %d)", sps[len(sps)-1], code)
+			}
 			localProxy.routeOf(u).logMFPlaybackFailure("fixture")
 			if !strings.Contains(diag.String(), tc.want) {
 				t.Fatalf("failure diagnostic = %q", diag.String())
@@ -945,6 +961,7 @@ func TestDASHCENCLevelDiagnostic(t *testing.T) {
 }
 
 func TestDASHDecryptsCENCTracks(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 	video, audio := buildHongguoLikeDASH(t, key)
 	cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": video.enc, "/a.m4s": audio.enc})
@@ -1054,6 +1071,7 @@ func TestDASHDecryptsCENCTracks(t *testing.T) {
 // The HLS CODECS of a track declared by a bare name comes from its init
 // segment for Dolby Vision, AV1, (E-)AC-3 and FLAC as for AVC, HEVC and AAC.
 func TestDASHCodecStringsFromInit(t *testing.T) {
+	t.Parallel()
 	visual := func(typ string, kids ...[]byte) []byte {
 		body := make([]byte, 78)
 		binary.BigEndian.PutUint16(body[6:8], 1)
@@ -1118,6 +1136,7 @@ func TestDASHCodecStringsFromInit(t *testing.T) {
 // The Windows muxed fMP4 bridge refuses, when the stream opens, an audio track
 // other than AAC, rather than playing the video silent.
 func TestDASHMuxedBridgeRefusesNonAACAudio(t *testing.T) {
+	t.Parallel()
 	vFile, _, vInitR, vIdxR, _, _ := buildSynthDASHFiles()
 	audioFile := func(entry []byte) []byte {
 		init := makeSynthInit(2, 1024, 48000, 0, entry)
@@ -1291,6 +1310,7 @@ func parseMuxedFragment(t *testing.T, frag []byte, vScale, aScale uint32) parsed
 }
 
 func TestBuildDASHMuxedInitRenamesHEV1ToHVC1WithoutMutatingInput(t *testing.T) {
+	t.Parallel()
 	vInit := makeSynthInit(1, 512, 16000, 0, synthHVC1Entry("hev1", nil))
 	vInitCopy := bytes.Clone(vInit)
 	aInit := makeSynthAudioInit(48000, 0)

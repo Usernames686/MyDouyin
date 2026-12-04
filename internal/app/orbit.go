@@ -316,7 +316,7 @@ func (a *app) handleOrbitScroll(ev ui.InputEvent) bool {
 // prefetchOrbitCovers warms visible (and upcoming) orbital covers as soon as
 // videos arrive so covers render without waiting for an extra frame cycle.
 func (a *app) prefetchOrbitCovers() {
-	if a.img == nil {
+	if a.img == nil || a.mode != modeDouyin {
 		return
 	}
 	src := a.orbitSourcePage(a.orbit.source)

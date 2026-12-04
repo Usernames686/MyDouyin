@@ -115,11 +115,15 @@ func (f *fakeBili) PlayURL(_ context.Context, _ string, cid int64, _ int) (bili.
 		AcceptQualities: []bili.QualityOption{{QN: 80, Label: "1080P 高清"}, {QN: 64, Label: "720P"}},
 	}, nil
 }
-func (f *fakeBili) Danmaku(_ context.Context, cid int64, _ time.Duration) ([]bili.Danmaku, error) {
-	return []bili.Danmaku{
-		{At: 10 * time.Second, Mode: 1, Color: 0xFF0000, Text: "第一段"},
-		{At: 370 * time.Second, Mode: 5, Color: 0xFFFFFF, Text: "第二段"},
-	}, nil
+func (f *fakeBili) DanmakuSegment(_ context.Context, _ int64, segment int) ([]bili.Danmaku, error) {
+	switch segment {
+	case 1:
+		return []bili.Danmaku{{At: 10 * time.Second, Mode: 1, Color: 0xFF0000, Text: "第一段"}}, nil
+	case 2:
+		return []bili.Danmaku{{At: 370 * time.Second, Mode: 5, Color: 0xFFFFFF, Text: "第二段"}}, nil
+	default:
+		return nil, nil
+	}
 }
 func (f *fakeBili) Search(context.Context, string, int) ([]bili.Video, bool, error) {
 	return []bili.Video{{BVID: fakeBV, Title: "搜到的"}}, false, nil
@@ -130,7 +134,7 @@ func (f *fakeBili) SearchPGC(context.Context, string, int) ([]bili.PGCSeason, bo
 
 func TestBiliFeedDetailPlayDanmakuSearch(t *testing.T) {
 	cdn := fakeCDN(t)
-	swap(t, &newBiliService, func(bili.Config) bili.Service { return &fakeBili{cdn: cdn.URL} })
+	swap(t, &newBiliService, func(bili.Config) tvBiliService { return &fakeBili{cdn: cdn.URL} })
 	c := startCore(t, Config{})
 
 	var feed FeedPage

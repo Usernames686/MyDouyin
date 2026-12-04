@@ -49,7 +49,7 @@ func (a *app) collectFolderPicker(c *ui.Context, anchor ui.Element, s *slot, act
 		m.hoverUntil, m.hoverUsed = time.Time{}, false
 	} else if !m.open && !m.hoverUsed && !m.saving && !m.creating && !s.saving {
 		if m.hoverUntil.IsZero() {
-			m.hoverUntil = now.Add(time.Second)
+			m.hoverUntil = now.Add(600 * time.Millisecond)
 		}
 		if wait := m.hoverUntil.Sub(now); wait > 0 {
 			c.After(wait)

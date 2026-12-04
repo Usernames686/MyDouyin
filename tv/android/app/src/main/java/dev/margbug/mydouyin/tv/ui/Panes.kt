@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,29 +14,41 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.SearchResponse
 import dev.margbug.mydouyin.tv.core.TvSettings
+import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 
@@ -47,6 +60,10 @@ private val LETTER_KEYS = ("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").map { it.toSt
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SearchPane(vm: AppViewModel) {
+    if (!LocalIsTv.current) {
+        TouchSearchPane(vm)
+        return
+    }
     val s = vm.search
     Row(Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.width(264.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -114,26 +131,95 @@ fun SearchPane(vm: AppViewModel) {
                 is Load.Failed -> ErrorPane(vm, r.error) { vm.submitSearch(s.submitted) }
                 is Load.Ready -> CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
                     LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
-                        item { Text("「${s.submitted}」的结果", style = MaterialTheme.typography.titleLarge, color = TvColors.text) }
-                        items(r.value.sections, key = { it.source.id }) { sec ->
-                            Column {
-                                SectionTitle("${sec.label} · ${sec.items.size}")
-                                if (sec.error.isNotEmpty()) {
-                                    Text(sec.error, style = MaterialTheme.typography.bodySmall, color = TvColors.textFaint)
-                                } else {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp), modifier = Modifier.focusRestorer()) {
-                                        items(sec.items, key = { "${it.source.id}:${it.id}" }) { card ->
-                                            val aspect = if (card.source.vertical || card.isVertical) Aspect.VERTICAL else card.aspect
-                                            MediaCardView(card, aspect, onClick = { vm.openCard(card, sec.items) }, width = if (aspect == Aspect.LANDSCAPE) 160.dp else 104.dp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        searchResultItems(vm, s.submitted, r.value)
                     }
                 }
             }
         }
+    }
+}
+
+private fun LazyListScope.searchResultItems(vm: AppViewModel, query: String, result: SearchResponse) {
+    item { Text("「$query」的结果", style = MaterialTheme.typography.titleLarge, color = TvColors.text) }
+    items(result.sections, key = { it.source.id }) { section ->
+        Column {
+            SectionTitle("${section.label} · ${section.items.size}")
+            if (section.error.isNotEmpty()) {
+                Text(section.error, style = MaterialTheme.typography.bodySmall, color = TvColors.textFaint)
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(vertical = 8.dp, horizontal = 6.dp), modifier = Modifier.focusRestorer()) {
+                    items(section.items, key = { "${it.source.id}:${it.id}" }) { card ->
+                        val aspect = if (card.source.vertical || card.isVertical) Aspect.VERTICAL else card.aspect
+                        MediaCardView(card, aspect, onClick = { vm.openCard(card, section.items) }, width = if (aspect == Aspect.LANDSCAPE) 160.dp else 104.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchSearchPane(vm: AppViewModel) {
+    val state = vm.search
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val accent = LocalAccent.current
+    fun submit(word: String) {
+        if (word.isBlank()) return
+        if (word != state.text) vm.setSearchText(word)
+        vm.submitSearch(word)
+        keyboard?.hide()
+        focus.clearFocus()
+    }
+    Column(Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            Modifier.fillMaxWidth().background(TvColors.surface, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicTextField(
+                value = state.text,
+                onValueChange = vm::setSearchText,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TvColors.text),
+                cursorBrush = SolidColor(accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submit(state.text) }),
+                decorationBox = { field ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (state.text.isEmpty()) Text("搜索视频、剧集或作者", color = TvColors.textDim, style = MaterialTheme.typography.bodyLarge)
+                        field()
+                    }
+                },
+            )
+            if (state.text.isNotEmpty()) PillButton("清空", vm::clearInput)
+            PillButton("搜索", { submit(state.text) }, selected = true)
+        }
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+            if (state.text.isBlank()) {
+                if (state.suggest.recent.isNotEmpty()) item {
+                    SearchWords("最近搜索", state.suggest.recent, ::submit)
+                    PillButton("清空最近搜索", { vm.deleteRecent("") })
+                }
+                if (state.suggest.hot.isNotEmpty()) item { SearchWords("热搜", state.suggest.hot, ::submit) }
+            } else if (state.suggest.suggestions.isNotEmpty()) {
+                item { SearchWords("猜你想搜", state.suggest.suggestions, ::submit) }
+            }
+            when (val result = state.results) {
+                null -> Unit
+                Load.Loading -> item { StatusMessage("正在搜索「${state.submitted}」…") }
+                is Load.Failed -> item { ErrorPane(vm, result.error) { vm.submitSearch(state.submitted) } }
+                is Load.Ready -> searchResultItems(vm, state.submitted, result.value)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchWords(title: String, words: List<String>, search: (String) -> Unit) {
+    Text(title, style = MaterialTheme.typography.titleSmall, color = TvColors.textDim)
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        items(words.distinct(), key = { it }) { word -> PillButton(word, { search(word) }) }
     }
 }
 
@@ -142,11 +228,13 @@ fun SearchPane(vm: AppViewModel) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HistoryPane(vm: AppViewModel) {
+    val isTv = LocalIsTv.current
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("继续观看 · 七端同步", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
             Spacer(Modifier.width(16.dp))
-            KeyHint("长按 OK", "删除记录")
+            if (isTv) KeyHint("长按 OK", "删除记录")
+            else Text("长按删除", style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
         }
         when (val h = vm.history) {
             Load.Loading -> StatusMessage("加载中…")
@@ -154,26 +242,29 @@ fun HistoryPane(vm: AppViewModel) {
             is Load.Ready -> if (h.value.isEmpty()) {
                 StatusMessage("还没有观看记录")
             } else {
-                CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
-                    LazyVerticalGrid(
-                        GridCells.Fixed(4),
-                        Modifier.fillMaxSize().focusRestorer(),
-                        contentPadding = PaddingValues(top = 16.dp, bottom = 120.dp, start = 6.dp, end = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                    ) {
-                        itemsIndexed(h.value, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
-                            val focusKey = "history/${card.source.id}/${card.id}/$i"
-                            MediaCardView(
-                                card.copy(badge = card.badge.ifEmpty { vm.modeInfo(card.source).label }),
-                                Aspect.LANDSCAPE,
-                                width = null,
-                                onClick = { vm.openCard(card) },
-                                onLongClick = { vm.deleteHistory(card) },
-                                onFocused = { vm.onCardFocused(card, focusKey) },
-                                restoreFocus = vm.restoreFocusKey == focusKey,
-                                onRestored = { vm.restoreFocusKey = null },
-                            )
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val columns = if (isTv) 4 else tabletColumns(maxWidth - 12.dp, cardWidth(Aspect.LANDSCAPE), 16.dp)
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
+                        LazyVerticalGrid(
+                            GridCells.Fixed(columns),
+                            Modifier.fillMaxSize().focusRestorer(),
+                            contentPadding = PaddingValues(top = 16.dp, bottom = if (isTv) 120.dp else 20.dp, start = 6.dp, end = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                        ) {
+                            itemsIndexed(h.value, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
+                                val focusKey = "history/${card.source.id}/${card.id}/$i"
+                                MediaCardView(
+                                    card.copy(badge = card.badge.ifEmpty { vm.modeInfo(card.source).label }),
+                                    Aspect.LANDSCAPE,
+                                    width = null,
+                                    onClick = { vm.openCard(card) },
+                                    onLongClick = { vm.deleteHistory(card) },
+                                    onFocused = { vm.onCardFocused(card, focusKey) },
+                                    restoreFocus = vm.restoreFocusKey == focusKey,
+                                    onRestored = { vm.restoreFocusKey = null },
+                                )
+                            }
                         }
                     }
                 }
@@ -192,9 +283,10 @@ private fun pct(v: Float) = "${(v * 100).toInt()}%"
 @Composable
 fun SettingsPane(vm: AppViewModel) {
     val s = vm.settings
+    val isTv = LocalIsTv.current
     fun set(t: (TvSettings) -> TvSettings) = vm.updateSettings(t)
     CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
-        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 120.dp, end = 120.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(top = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = if (isTv) 120.dp else 20.dp, end = if (isTv) 120.dp else 0.dp)) {
             item { Text("设置", style = MaterialTheme.typography.headlineSmall, color = TvColors.text) }
             item { SettingsHeader("播放") }
             item { SettingRow("自动连播下一集", onOff(s.autoplayNext)) { set { it.copy(autoplayNext = !it.autoplayNext) } } }
@@ -216,14 +308,19 @@ fun SettingsPane(vm: AppViewModel) {
             item { SettingRow("TikTok 地区", s.tiktokRegion) { set { it.copy(tiktokRegion = cycle(listOf("US", "JP", "GB", "SG", "TW", "KR", "DE"), it.tiktokRegion)) } } }
             item { SettingRow("启动时进入", vm.modeInfo(s.defaultMode).label) { set { it.copy(defaultMode = cycle(Mode.entries, it.defaultMode)) } } }
             item { SettingsHeader("账号") }
-            items(Mode.entries, key = { "acct-${it.id}" }) { m ->
+            items(Mode.entries.filter { it != Mode.TVBOX }, key = { "acct-${it.id}" }) { m -> // MyTV has no account
                 val st = vm.auth.modes[m.id]
                 val info = vm.modeInfo(m)
                 val signedIn = st?.signedIn ?: info.signedIn
-                SettingRow(
-                    info.label,
-                    if (signedIn) "已登录 ${st?.account.orEmpty()} · OK 退出" else "未登录 · OK 扫码",
-                ) { if (signedIn) vm.logout(m) else vm.startLogin(m) }
+                val action = when {
+                    signedIn -> "已登录 ${st?.account.orEmpty()} · ${if (isTv) "OK 退出" else "退出"}"
+                    isTv -> "未登录 · OK 扫码"
+                    WebLoginSite.forMode(m) != null -> "未登录 · 网页登录"
+                    else -> "未登录 · 扫码登录"
+                }
+                SettingRow(info.label, action) {
+                    if (signedIn) vm.logout(m) else vm.startLogin(m, preferWeb = !isTv)
+                }
             }
         }
     }
@@ -252,7 +349,7 @@ private fun SettingRow(label: String, value: String, onClick: () -> Unit) {
 fun CompanionPane(vm: AppViewModel) {
     val c = vm.companion
     val pairing = vm.pairing
-    Column(Modifier.fillMaxSize().padding(top = 8.dp, end = 80.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = 8.dp, end = if (LocalIsTv.current) 80.dp else 0.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("桌面 / NAS 伴侣", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
         Text(
             "电脑上的 MyDouyin 打开「客厅伴侣服务」后，电视可以一键同步订阅、登录与观看记录，并把 YouTube 签名、抖音/TikTok 签名和 MyTV 引擎交给电脑来跑。电脑关机时电视照常单机使用。",

@@ -44,6 +44,7 @@ func titles(items []DiscoverItem) []string {
 }
 
 func TestDiscoverDoubanAndTMDB(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var doubanReqs []string
 	douban := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,6 +174,7 @@ func TestDiscoverDoubanAndTMDB(t *testing.T) {
 }
 
 func TestFetchImageDoubanReferer(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, r.Host+" "+r.Header.Get("Referer"))
 	}))
@@ -197,6 +199,7 @@ func TestFetchImageDoubanReferer(t *testing.T) {
 }
 
 func TestFetchImageInlineHeaders(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "%s|%s|%s", r.URL.Path, r.Header.Get("Referer"), r.Header.Get("User-Agent"))
 	}))
@@ -226,6 +229,7 @@ func TestFetchImageInlineHeaders(t *testing.T) {
 }
 
 func TestHTTPSFallbackToHTTP(t *testing.T) {
+	t.Parallel()
 	var conns atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok "+r.URL.RawQuery)
@@ -261,6 +265,7 @@ func TestHTTPSFallbackToHTTP(t *testing.T) {
 }
 
 func TestGBKResponses(t *testing.T) {
+	t.Parallel()
 	gbk := func(s string) string {
 		out, err := simplifiedchinese.GBK.NewEncoder().String(s)
 		if err != nil {
@@ -306,6 +311,7 @@ func TestGBKResponses(t *testing.T) {
 }
 
 func TestOpenListLibrary(t *testing.T) {
+	t.Parallel()
 	var logins atomic.Int32
 	var revoked, searchOn atomic.Bool
 	listing := map[string][]map[string]any{
@@ -432,6 +438,7 @@ func TestOpenListLibrary(t *testing.T) {
 }
 
 func TestWebDAVLibrary(t *testing.T) {
+	t.Parallel()
 	const root = `<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:">
 <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
@@ -510,6 +517,7 @@ func TestWebDAVLibrary(t *testing.T) {
 }
 
 func TestMergeSearchHits(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"流浪地球2 [4K]":      "流浪地球2",
 		"【高清】流浪地球2 1080p": "流浪地球2",
@@ -561,6 +569,7 @@ func TestMergeSearchHits(t *testing.T) {
 }
 
 func TestProbeSites(t *testing.T) {
+	t.Parallel()
 	home := `{"class":[{"type_id":"1","type_name":"电影"},{"type_id":"2","type_name":"剧集"}],"list":[{"vod_id":"1","vod_name":"x","vod_pic":"p"}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -600,6 +609,7 @@ func TestProbeSites(t *testing.T) {
 }
 
 func TestParseTextConfig(t *testing.T) {
+	t.Parallel()
 	c := newTestClient()
 	ctx := context.Background()
 	type siteSig struct {
@@ -678,6 +688,7 @@ func TestParseTextConfig(t *testing.T) {
 }
 
 func TestStoreLibrariesAndPrefs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := NewStore(dir)
 	if !s.LoadState().AdsFiltered() {
@@ -737,6 +748,7 @@ func TestStoreLibrariesAndPrefs(t *testing.T) {
 }
 
 func TestBuiltinCineFlowConfig(t *testing.T) {
+	t.Parallel()
 	c := New(Config{})
 	cfg, err := c.LoadConfig(context.Background(), BuiltinCineFlowURL, "")
 	if err != nil {
@@ -759,6 +771,7 @@ func TestBuiltinCineFlowConfig(t *testing.T) {
 }
 
 func TestPickDefaultRoute(t *testing.T) {
+	t.Parallel()
 	routes := []PlayRoute{
 		{Flag: "feifan", Episodes: []Episode{{Name: "HD中字", URL: "https://vip.ffzy-plays.com/share/abc"}}},
 		{Flag: "ffm3u8", Episodes: []Episode{{Name: "HD中字", URL: "https://vip.ffzy-plays.com/2026/index.m3u8"}}},
@@ -772,6 +785,7 @@ func TestPickDefaultRoute(t *testing.T) {
 }
 
 func TestMediaClientDirectFirstAndProxyFallback(t *testing.T) {
+	t.Parallel()
 	var proxyHits, directHits int
 	directStatus := http.StatusOK
 	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -841,6 +855,7 @@ func TestMediaClientDirectFirstAndProxyFallback(t *testing.T) {
 }
 
 func TestMediaClientSendsTVBoxUAWhenSiteGivesNone(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if ua := r.UserAgent(); ua == "" || strings.HasPrefix(ua, "Go-http-client") {
 			w.WriteHeader(http.StatusForbidden)
@@ -872,12 +887,14 @@ func TestMediaClientSendsTVBoxUAWhenSiteGivesNone(t *testing.T) {
 }
 
 func TestNormalizeTitleKeepsCommentarySeparate(t *testing.T) {
+	t.Parallel()
 	if NormalizeTitle("蜘蛛侠：平行宇宙[电影解说]") == NormalizeTitle("蜘蛛侠：平行宇宙") {
 		t.Fatal("[电影解说] should not merge with the main movie title")
 	}
 }
 
 func TestPlayEncodesRawMediaPaths(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"parse":0,"url":["原画","https://cdn/HD中字/index.m3u8","高清","https://cdn/a%20b/第2集 .mp4?n=名&x=%E4%B8%AD"]}`)
 	}))
@@ -919,6 +936,7 @@ func TestPlayEncodesRawMediaPaths(t *testing.T) {
 }
 
 func TestRankDiscoverItems(t *testing.T) {
+	t.Parallel()
 	titles := func(items []DiscoverItem) []string {
 		var out []string
 		for _, it := range items {
@@ -980,6 +998,7 @@ func TestRankDiscoverItems(t *testing.T) {
 }
 
 func TestParseFolderItems(t *testing.T) {
+	t.Parallel()
 	r, err := parseJSONResult(Site{Key: "alist"}, []byte(`{"list":[{"vod_id":"/电影","vod_name":"电影","vod_tag":"folder"},{"vod_id":"/电影/a.mkv","vod_name":"a.mkv","vod_tag":"file"}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -992,6 +1011,7 @@ func TestParseFolderItems(t *testing.T) {
 // Relative references anywhere in a config resolve against its URL, as
 // FongMi's Decoder.fix does; a .js address keeps the "./" in its query.
 func TestFixRelativeRefs(t *testing.T) {
+	t.Parallel()
 	in := `{"spider":"./pg.jar","sites":[{"ext":"./lib/tokenm.json$$$./lib/douban.json"},{"ext":"{'token': './lib/tokenm.json'}"},{"api":"../drpy/a.js?f=./x"}]}`
 	want := `{"spider":"http://h/pg/pg.jar","sites":[{"ext":"http://h/pg/lib/tokenm.json$$$http://h/pg/lib/douban.json"},{"ext":"{'token': 'http://h/pg/lib/tokenm.json'}"},{"api":"http://h/drpy/a.js?f=./x"}]}`
 	if got := fixRelativeRefs("http://h/pg/jsm.json", in); got != want {
@@ -1000,6 +1020,7 @@ func TestFixRelativeRefs(t *testing.T) {
 }
 
 func TestUnwrapLocalProxyURL(t *testing.T) {
+	t.Parallel()
 	cfg, err := New(Config{}).ParseTextConfig(context.Background(), `{
 		"sites": [
 			{"key":"bf","name":"暴風","type":1,"api":"http://127.0.0.1:10079/p/0/proxy/https://bfzyapi.com/api.php/provide/vod?"},
@@ -1048,6 +1069,7 @@ func TestUnwrapLocalProxyURL(t *testing.T) {
 }
 
 func TestPlayResolvesDwnzAndInlineHeaders(t *testing.T) {
+	t.Parallel()
 	var dwnzBody string
 	ctrl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/proxy" && r.URL.Query().Get("type") == "dwnz" {

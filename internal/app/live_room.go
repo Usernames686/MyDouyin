@@ -39,6 +39,30 @@ type liveRoomView struct {
 	gifts     liveGiftPanel
 }
 
+// refreshFollowLive reads one snapshot for the visible Follow page.
+func (a *app) refreshFollowLive() {
+	g := &a.followLiveSync
+	if !g.start() {
+		return
+	}
+	c, started := a.c, g.at
+	go func() {
+		rooms, _ := c.FollowLive()
+		a.post(func() {
+			if g.at == started { // logout may have reset it while the request was in flight
+				g.busy = false
+				a.followLive = rooms
+			}
+		})
+	}()
+}
+
+func (a *app) openAccountLive(v dy.Video) {
+	live := *v.Live // opening updates the slot's room, not its preview
+	v.Live = &live
+	a.open(&page{title: v.Author + "的直播", done: true, list: []*slot{{v: v}}})
+}
+
 func (a *app) syncLiveRoom(p *page) {
 	if a.isTikTok() {
 		a.closeLiveRoom()

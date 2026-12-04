@@ -72,6 +72,7 @@ func NewTransport(proxyFn func(*http.Request) (*url.URL, error)) *http.Transport
 			Timeout:   15 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
+		ForceAttemptHTTP2:     true,
 		ResponseHeaderTimeout: 20 * time.Second,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   16,

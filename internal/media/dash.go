@@ -772,6 +772,8 @@ func (p *dashPlan) fetchSubsegment(ctx context.Context, ts *dashTrackState, star
 		return nil, err
 	}
 	ts.cenc.transformChunk(buf, uint64(start))
+	cursor := ts.cenc.hevcCursor(uint64(start), uint64(start)+uint64(len(buf)))
+	cursor.lower(buf, uint64(start))
 	return buf, nil
 }
 

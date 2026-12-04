@@ -3,20 +3,26 @@ package dev.margbug.mydouyin.tv.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -31,18 +37,24 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ToastLevel
+import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.player.LongPlayerScreen
 import dev.margbug.mydouyin.tv.player.ShortFeedScreen
 import dev.margbug.mydouyin.tv.remote.Effect
 import dev.margbug.mydouyin.tv.remote.ModalKind
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.KeyPhase
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
@@ -51,6 +63,7 @@ import dev.margbug.mydouyin.tv.ui.theme.accentOf
 
 @Composable
 fun AppRoot(vm: AppViewModel) {
+    val isTv = LocalIsTv.current
     MyDouyinTvTheme(accentOf(vm.mode, vm.modeInfo())) {
         CompositionLocalProvider(LocalImageLoader provides vm.imageLoader, LocalCoverUrl provides vm::coverUrl) {
             Box(Modifier.fillMaxSize().background(TvColors.ground)) {
@@ -64,7 +77,7 @@ fun AppRoot(vm: AppViewModel) {
                     is CoreUi.Failed -> CoreProblem("内核启动失败", core.message, vm::startCore)
                     CoreUi.Ready -> ReadyRoot(vm)
                 }
-                ToastHost(vm.toast, Modifier.align(Alignment.BottomCenter))
+                ToastHost(vm.toast, Modifier.align(Alignment.BottomCenter).then(if (isTv) Modifier else Modifier.safeDrawingPadding()))
             }
         }
     }
@@ -74,7 +87,7 @@ fun AppRoot(vm: AppViewModel) {
 private fun CoreProblem(title: String, detail: String, retry: () -> Unit) {
     val focus = remember { FocusRequester() }
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 120.dp),
+        Modifier.fillMaxSize().padding(horizontal = if (LocalIsTv.current) 120.dp else 24.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -90,13 +103,14 @@ private fun baseOf(state: RemoteState): RemoteState = if (state is RemoteState.M
 
 @Composable
 private fun ReadyRoot(vm: AppViewModel) {
+    val isTv = LocalIsTv.current
     val remote = vm.remote
     val base = baseOf(remote)
     val holder = rememberSaveableStateHolder()
     val railFocus = remember { FocusRequester() }
     val contentFocus = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
+    if (isTv) LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { railFocus.requestFocus() }
         vm.focusEffects.collect { effect ->
@@ -130,10 +144,20 @@ private fun ReadyRoot(vm: AppViewModel) {
             ModalKind.LOGIN -> LoginModal(vm)
         }
     }
+    WebLoginDialog(vm)
 }
 
 @Composable
 private fun BrowseLayout(vm: AppViewModel, railFocus: FocusRequester, contentFocus: FocusRequester, blocked: Boolean) {
+    if (!LocalIsTv.current) {
+        Row(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Rail(vm, railFocus)
+            Box(Modifier.weight(1f).fillMaxSize().padding(start = 8.dp, end = 12.dp, top = 8.dp)) {
+                ContentPane(vm)
+            }
+        }
+        return
+    }
     Box(
         Modifier.fillMaxSize().focusProperties {
             // While a modal or the mode picker is up, D-pad focus cannot wander into the page beneath.
@@ -183,11 +207,19 @@ private fun ContentPane(vm: AppViewModel) {
 @Composable
 private fun ModePickerOverlay(vm: AppViewModel) {
     val first = remember { FocusRequester() }
-    Box(Modifier.fillMaxSize().background(Color(0xE6000000)), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    val isTv = LocalIsTv.current
+    OverlayFrame(Color(0xE6000000), { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }) {
+        Column(
+            modifier = if (isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures {} },
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             Text("切换模式", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
             Text("模式会记住各自的浏览位置", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, modifier = Modifier.padding(top = 6.dp, bottom = 24.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.focusRestorer(first)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.focusRestorer(first),
+                contentPadding = PaddingValues(horizontal = if (isTv) 0.dp else 16.dp),
+            ) {
                 itemsIndexed(Mode.entries) { _, m ->
                     val info = vm.modeInfo(m)
                     val accent = accentOf(m, info)
@@ -201,7 +233,7 @@ private fun ModePickerOverlay(vm: AppViewModel) {
                             shape = RoundedCornerShape(16.dp),
                         ) {
                             Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                                Box(Modifier.size(28.dp).background(accent, RoundedCornerShape(8.dp)))
+                                Image(painterResource(m.icon), null, Modifier.size(40.dp))
                                 Column {
                                     Text(info.label, style = MaterialTheme.typography.titleSmall, color = TvColors.text)
                                     Text(info.name, style = MaterialTheme.typography.labelSmall, color = TvColors.textDim)
@@ -224,18 +256,34 @@ private fun ModePickerOverlay(vm: AppViewModel) {
             }
         }
     }
-    LaunchedEffect(Unit) {
+    if (isTv) LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { first.requestFocus() }
     }
 }
 
 @Composable
+private fun OverlayFrame(color: Color, onClose: () -> Unit, content: @Composable () -> Unit) {
+    val isTv = LocalIsTv.current
+    Box(Modifier.fillMaxSize().background(color), contentAlignment = Alignment.Center) {
+        if (!isTv) {
+            Box(Modifier.matchParentSize().pointerInput(onClose) { detectTapGestures { onClose() } })
+        }
+        Box(if (isTv) Modifier else Modifier.safeDrawingPadding().padding(16.dp), contentAlignment = Alignment.Center) {
+            content()
+        }
+    }
+}
+
+@Composable
 private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
     val close = remember { FocusRequester() }
-    Box(Modifier.fillMaxSize().background(Color(0xEB000000)), contentAlignment = Alignment.Center) {
+    val isTv = LocalIsTv.current
+    OverlayFrame(Color(0xEB000000), onClose) {
         Column(
-            Modifier.width(620.dp).background(TvColors.surface, RoundedCornerShape(20.dp)).padding(28.dp),
+            Modifier.width(620.dp).background(TvColors.surface, RoundedCornerShape(20.dp))
+                .then(if (isTv) Modifier else Modifier.pointerInput(Unit) { detectTapGestures {} }.verticalScroll(rememberScrollState()))
+                .padding(if (isTv) 28.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -244,7 +292,7 @@ private fun ModalFrame(title: String, onClose: () -> Unit, content: @Composable 
             PillButton("关闭", onClose, Modifier.focusRequester(close))
         }
     }
-    LaunchedEffect(Unit) {
+    if (isTv) LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { close.requestFocus() }
     }
@@ -273,6 +321,7 @@ private fun PhoneRemoteModal(vm: AppViewModel) {
 @Composable
 private fun LoginModal(vm: AppViewModel) {
     val login = vm.login ?: return
+    val isTv = LocalIsTv.current
     ModalFrame("扫码登录 ${vm.modeInfo(login.mode).label}", vm::closeLogin) {
         when (val s = login.start) {
             Load.Loading -> Text("正在获取二维码…", color = TvColors.textDim)
@@ -291,7 +340,7 @@ private fun LoginModal(vm: AppViewModel) {
                         Text(login.message.ifEmpty { "等待扫码…" }, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
                     }
                 }
-                if (login.message.contains("过期")) PillButton("刷新二维码", { vm.startLogin(login.mode) })
+                if (login.message.contains("过期")) PillButton("刷新二维码", { vm.startLogin(login.mode, preferWeb = !isTv) })
             }
         }
     }
@@ -299,7 +348,7 @@ private fun LoginModal(vm: AppViewModel) {
 
 @Composable
 private fun ToastHost(toast: ToastUi?, modifier: Modifier) {
-    AnimatedVisibility(toast != null, modifier.padding(bottom = 48.dp), enter = fadeIn(), exit = fadeOut()) {
+    AnimatedVisibility(toast != null, modifier.padding(bottom = if (LocalIsTv.current) 48.dp else 16.dp), enter = fadeIn(), exit = fadeOut()) {
         val t = toast ?: return@AnimatedVisibility
         Text(
             t.message,
@@ -328,8 +377,10 @@ fun ErrorPane(vm: AppViewModel, error: dev.margbug.mydouyin.tv.core.ErrorDetail,
         )
         return
     }
+    val isTv = LocalIsTv.current
+    val webLogin = !isTv && WebLoginSite.forMode(vm.mode) != null
     val (label, action) = when (error.action) {
-        dev.margbug.mydouyin.tv.core.ErrorAction.LOGIN -> "扫码登录" to { vm.startLogin(vm.mode) }
+        dev.margbug.mydouyin.tv.core.ErrorAction.LOGIN -> (if (webLogin) "网页登录" else "扫码登录") to { vm.startLogin(vm.mode, preferWeb = !isTv) }
         dev.margbug.mydouyin.tv.core.ErrorAction.PROXY -> "用手机填写代理" to { vm.openPhoneRemote() }
         dev.margbug.mydouyin.tv.core.ErrorAction.COMPANION -> "连接桌面伴侣" to { vm.showPage(Page.COMPANION) }
         else -> "重试" to retry

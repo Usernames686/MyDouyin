@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -183,6 +184,32 @@ func writeJSONAtomic(path string, v any) {
 }
 
 var coverCacheWrites atomic.Int64
+
+const (
+	coverWriteQueueSize = 8
+	maxQueuedCoverBytes = 2 << 20
+)
+
+var coverWrites = sync.OnceValue(func() chan func() {
+	q := make(chan func(), coverWriteQueueSize)
+	go func() {
+		for write := range q {
+			write()
+		}
+	}()
+	return q
+})
+
+func queueCoverWrite(dir, url string, maxEdge int, data []byte) {
+	if dir == "" || maxEdge > coverEdge || len(data) == 0 || cap(data) > maxQueuedCoverBytes {
+		return
+	}
+	// This cache is optional. Under load the next visit can refill skipped entries.
+	select {
+	case coverWrites() <- func() { writeCoverCache(dir, url, maxEdge, data) }:
+	default:
+	}
+}
 
 func coverCacheFile(dir, url string, maxEdge int) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%s", maxEdge, url)))

@@ -1,0 +1,191 @@
+name: PR Check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-template:
+    name: PR template & artifacts gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate PR description and changed paths
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, sys
+
+          title = (os.environ.get("PR_TITLE") or "").strip()
+          raw_body = os.environ.get("PR_BODY") or ""
+          body = re.sub(r"<!--.*?-->", "", raw_body, flags=re.S)
+
+          errors = []
+          if len(title) < 6:
+              errors.append("PR 标题过短，请写明修复或功能内容。")
+
+          sections = {}
+          current = None
+          for line in body.splitlines():
+              m = re.match(r"^##\s+(.+?)\s*$", line)
+              if m:
+                  current = m.group(1)
+                  sections.setdefault(current, [])
+              elif current is not None:
+                  sections[current].append(line)
+
+          required = [
+              "解决什么问题",
+              "用户做什么操作会触发",
+              "入口",
+              "怎么验证的",
+          ]
+          for req in required:
+              content = "\n".join(sections.get(req, [])).strip()
+              if len(content) < 4:
+                  errors.append(f"PR 描述缺少必填章节或内容为空：`## {req}`（见 .github/pull_request_template.md）")
+
+          entry_text = "\n".join(sections.get("入口", []))
+          refs = re.findall(r"`?([A-Za-z0-9_./-]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?`?", entry_text)
+          if "入口" in sections and len(entry_text.strip()) >= 4:
+              if not refs:
+                  errors.append("`## 入口` 必须包含至少一处 `file:line` 调用位置（例如 `internal/app/ui.go:120`）。")
+              else:
+                  valid_refs = 0
+                  for rel_path, start_s, end_s in refs:
+                      p = pathlib.Path(rel_path)
+                      if not p.is_file():
+                          continue
+                      nlines = max(1, len(p.read_bytes().splitlines()))
+                      start = int(start_s)
+                      end = int(end_s) if end_s else start
+                      if 1 <= start <= end <= nlines:
+                          valid_refs += 1
+                      else:
+                          errors.append(f"`## 入口` 引用的行号超出文件范围：`{rel_path}:{start_s}`（文件共 {nlines} 行）")
+                  if valid_refs == 0:
+                      errors.append("`## 入口` 中未找到仓库内真实存在的 `file:line` 路径。")
+
+          base = os.environ.get("BASE_SHA") or ""
+          head = os.environ.get("HEAD_SHA") or "HEAD"
+          if base:
+              diff_out = subprocess.check_output(["git", "diff", "--name-only", f"{base}...{head}"], text=True)
+              for path in diff_out.splitlines():
+                  path = path.strip()
+                  if not path:
+                      continue
+                  if path.startswith("build.noindex/") or path.endswith((".exe", ".dmg", ".apk", ".deb", ".rpm", ".delta")):
+                      errors.append(f"禁止提交构建产物或二进制包：`{path}`")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}", file=sys.stderr)
+              sys.exit(1)
+          print(f"PR description verified ({len(refs)} file:line reference(s)).")
+          PY
+
+  vet:
+    name: Cross-platform go vet & gofmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check gofmt on changed Go files
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only --diff-filter=ACMR "${BASE_SHA}...${HEAD_SHA}" -- '*.go' || true)
+          if [[ -n "$changed" ]]; then
+            unformatted=$(echo "$changed" | xargs gofmt -l)
+            if [[ -n "$unformatted" ]]; then
+              echo "::error::以下 Go 文件未执行 gofmt："
+              echo "$unformatted"
+              exit 1
+            fi
+          fi
+
+      - name: Cross-platform go vet (windows, darwin)
+        run: |
+          GOOS=windows GOARCH=amd64 go vet . ./cmd/hevcdiag ./internal/... &
+          pid_win=$!
+          GOOS=darwin GOARCH=arm64 go vet . ./cmd/hevcdiag ./cmd/hgdiag ./cmd/nativevideo ./cmd/play ./cmd/spike ./internal/... &
+          pid_mac=$!
+          wait "$pid_win"
+          wait "$pid_mac"
+
+  test:
+    name: Fast tests & release script check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Ensure Pango and CJK font for headless UI tests
+        run: |
+          if ! ldconfig -p | grep -q 'libpangocairo-1\.0\.so\.0' || ! fc-list :lang=zh | grep -q .; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends libpangocairo-1.0-0 fonts-wqy-microhei
+          fi
+
+      - name: Run short unit tests across workspace
+        run: go test -short . ./cmd/hevcdiag ./cmd/hgdiag ./cmd/spike ./internal/...
+
+      - name: Verify release scripts
+        run: ./scripts/test-build-release.sh
+
+  race:
+    name: Race detector on core & protocol packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run race detector on core & protocol packages
+        run: |
+          go test -race -short \
+            ./internal/media \
+            ./internal/tvbox \
+            ./internal/core \
+            ./internal/companion \
+            ./internal/dy \
+            ./internal/hg/... \
+            ./internal/bili \
+            ./internal/yt \
+            ./internal/rr \
+            ./internal/tiktok \
+            ./internal/hub \
+            ./internal/netproxy \
+            ./internal/sign/...

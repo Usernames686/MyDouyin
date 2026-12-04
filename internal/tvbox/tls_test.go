@@ -18,6 +18,7 @@ import (
 // A source CDN node still serving a lapsed certificate plays; a forged
 // certificate, or one for another host, does not.
 func TestTolerantTLSAcceptsOnlyExpiry(t *testing.T) {
+	t.Parallel()
 	ca, caKey := testCert(t, nil, nil, "test CA", time.Now().Add(-48*time.Hour), time.Now().Add(48*time.Hour), true, nil)
 	other, otherKey := testCert(t, nil, nil, "other CA", time.Now().Add(-48*time.Hour), time.Now().Add(48*time.Hour), true, nil)
 	roots := x509.NewCertPool()

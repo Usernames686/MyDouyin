@@ -36,6 +36,9 @@ while [[ $# -gt 0 ]]; do
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
+if [[ -n $RELEASE_DIR && $RELEASE_DIR != /* ]]; then
+	RELEASE_DIR="$PWD/$RELEASE_DIR"
+fi
 
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
 export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"

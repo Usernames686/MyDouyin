@@ -21,7 +21,7 @@ type mp4Sound struct {
 	failed   atomic.Bool
 	ended    atomic.Bool
 	original string
-	proxy    *mp4Split
+	proxy    *mp4Split // nil for a file decoded entirely by Source Reader
 }
 
 func (d *mp4Sound) Read(samples []float32) (int, error) {
@@ -69,24 +69,20 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 			return nil, err
 		}
 		if l != nil {
-			if VideoDiag() {
-				l.diagRoute = route
-			}
+			l.diagRoute = route
 			return l, nil
 		}
 	}
 	vp, err := openVideoURL(original)
 	if err != nil {
-		if VideoDiag() && route != nil {
+		if route != nil {
 			route.logMFPlaybackFailure(strings.ReplaceAll(err.Error(), original, "<proxy>"))
 		}
 		release()
 		return nil, err
 	}
 	l := newLive(vp, release, vod, opts)
-	if VideoDiag() {
-		l.diagRoute = route
-	}
+	l.diagRoute = route
 	if route != nil && route.split != nil {
 		l.split = &splitAudio{split: route.split, base: base + "audio.ts"}
 	}
@@ -94,7 +90,6 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 }
 
 func openMP4Split(original, base string, release func(), opts StreamOptions, s *mp4Split) *Live {
-	s.route.dropHeadRest()
 	s.active.Store(true)
 	// Let D3D and the sound decoder open together. Both readers share the
 	// proxy cache and we publish the player only after audio has decoded.
@@ -142,7 +137,7 @@ func openMP4Sound(original, source string, s *mp4Split) *mp4Sound {
 
 func (l *Live) restoreMP4AudioLocked() {
 	s := l.split
-	if s == nil || s.mp4 == nil {
+	if s == nil || s.mp4 == nil || s.mp4.proxy == nil {
 		return
 	}
 	if !s.mp4.failed.Load() && !s.mp4.proxy.failed.Load() && audio.Err() == nil && l.vp.Err() == nil {

@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-func TestHEV1PatchWriterAndAVFoundation(t *testing.T) {
-	// 1. Unit test chunk-boundary patching.
+func TestHEV1PatchWriter(t *testing.T) {
+	t.Parallel()
 	var raw bytes.Buffer
 	raw.Write([]byte("prefix"))
 	raw.Write([]byte("stsd\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x56hev1rest"))
@@ -32,8 +32,13 @@ func TestHEV1PatchWriterAndAVFoundation(t *testing.T) {
 	if !bytes.Contains(out.Bytes(), []byte("hvc1rest")) || bytes.Contains(out.Bytes(), []byte("hev1")) {
 		t.Fatalf("patch failed: %q", out.String())
 	}
+}
 
-	// 2. Real ffmpeg hev1 MP4 (moov at EOF) played via AVFoundation!
+func TestHEV1AVFoundation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}

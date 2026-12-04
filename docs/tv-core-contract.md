@@ -14,9 +14,10 @@
 - `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`（OpenJDK 21）
 - `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools`
 - `ANDROID_NDK_HOME=/opt/homebrew/share/android-commandlinetools/ndk/30.0.16248370`
-- NDK Clang：`toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android24-clang` 与 `armv7a-linux-androideabi24-clang`
-- Android Platforms：`android-35`；Build Tools：`35.0.0` / `36.0.0`；Gradle：`/opt/homebrew/bin/gradle`
-- 目标：`minSdk = 24`, `compileSdk = 35`, `targetSdk = 35`, ABI = `arm64-v8a` + `armeabi-v7a`, 16KB ELF 页对齐 (`-Wl,-z,max-page-size=16384`)
+- NDK Clang：`toolchains/llvm/prebuilt/darwin-x86_64/bin/aarch64-linux-android23-clang` 与 `armv7a-linux-androideabi23-clang`
+- Android Platforms：`android-37.2`；Build Tools：`35.0.0` / `36.0.0`；Gradle：`/opt/homebrew/bin/gradle`
+- 目标：`minSdk = 23`（Android 6.0），`compileSdk = 37.2`，`targetSdk = 35`，ABI = `arm64-v8a` + `armeabi-v7a`，16 KB ELF 页对齐 (`-Wl,-z,max-page-size=16384`)。
+- Android TV 的 Go HTTPS 客户端使用内嵌 CA 根证书包，覆盖 Android 6 系统根证书缺失的问题。Go 内核只信任该证书包中的根，Android 系统和用户安装的根证书由原生 Android 客户端按平台规则处理。
 
 ## 3. 极薄 JNI 契约（`libmydouyin_core.so`）
 

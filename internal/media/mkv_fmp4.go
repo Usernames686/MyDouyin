@@ -113,6 +113,7 @@ var ErrNeedsExternalPlayer = errors.New("media: needs an external player")
 // mkvPlan holds parsed Matroska metadata, prebuilt fMP4 init.mp4, and the
 // byte-range segment table needed to stream any MKV as VOD HLS + fMP4.
 type mkvPlan struct {
+	life    context.Context
 	source  string
 	headers map[string]string
 	client  *http.Client
@@ -128,6 +129,13 @@ type mkvPlan struct {
 
 	cacheMu sync.Mutex
 	cache   []mkvFragment // least recently used first
+	pending map[int]*mkvRemux
+}
+
+type mkvRemux struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 type mkvFragment struct {
@@ -197,7 +205,7 @@ func isMKVHeader(head []byte) bool {
 // newMKVPlan parses the EBML/Matroska structure from head (fetching Tracks or
 // Cues via HTTP Range when they lie beyond head), builds init.mp4, and plans
 // Cluster-aligned VOD HLS segments.
-func newMKVPlan(ctx context.Context, client *http.Client, source string, hdrs map[string]string, head []byte, total int64) (*mkvPlan, error) {
+func newMKVPlan(ctx, life context.Context, client *http.Client, source string, hdrs map[string]string, head []byte, total int64) (*mkvPlan, error) {
 	if !isMKVHeader(head) {
 		return nil, errors.New("media: not an EBML/MKV stream")
 	}
@@ -420,6 +428,7 @@ func newMKVPlan(ctx context.Context, client *http.Client, source string, hdrs ma
 	}
 
 	return &mkvPlan{
+		life:           life,
 		source:         source,
 		headers:        hdrs,
 		client:         client,
@@ -537,31 +546,46 @@ func (p *mkvPlan) remuxSegment(ctx context.Context, idx int) ([]byte, error) {
 	p.cacheMu.Lock()
 	for i, f := range p.cache {
 		if f.idx == idx {
-			p.cache = append(append(p.cache[:i:i], p.cache[i+1:]...), f)
+			copy(p.cache[i:], p.cache[i+1:])
+			p.cache[len(p.cache)-1] = f
 			p.cacheMu.Unlock()
 			return f.data, nil
 		}
 	}
+	job := p.pending[idx]
+	if job == nil {
+		if p.pending == nil {
+			p.pending = make(map[int]*mkvRemux)
+		}
+		job = &mkvRemux{done: make(chan struct{})}
+		p.pending[idx] = job
+		go p.runRemux(idx, job)
+	}
 	p.cacheMu.Unlock()
 
-	seg := p.segments[idx]
-	data, err := fetchMKVRange(ctx, p.client, p.source, p.headers, p.head, seg.start, seg.end)
-	if err != nil {
-		return nil, err
+	select {
+	case <-job.done:
+		return job.data, job.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	frag, err := p.remuxClustersToFMP4(data, uint32(idx+1))
-	if err != nil {
-		return nil, err
 	}
 
+func (p *mkvPlan) runRemux(idx int, job *mkvRemux) {
+	seg := p.segments[idx]
+	data, err := fetchMKVRange(p.life, p.client, p.source, p.headers, p.head, seg.start, seg.end)
+	if err == nil {
+		job.data, err = p.remuxClustersToFMP4(data, uint32(idx+1))
+	}
+	job.err = err
 	p.cacheMu.Lock()
 	defer p.cacheMu.Unlock()
-	for _, f := range p.cache {
-		if f.idx == idx { // a request alongside remuxed it too
-			return f.data, nil
+	delete(p.pending, idx)
+	defer close(job.done)
+	if err != nil {
+		return
 		}
-	}
-	p.cache = append(p.cache, mkvFragment{idx: idx, data: frag})
+	p.cache = append(p.cache, mkvFragment{idx: idx, data: job.data})
 	size := 0
 	for _, f := range p.cache {
 		size += len(f.data)
@@ -571,7 +595,6 @@ func (p *mkvPlan) remuxSegment(ctx context.Context, idx int) ([]byte, error) {
 		p.cache[0] = mkvFragment{}
 		p.cache = p.cache[1:]
 	}
-	return frag, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1259,8 +1282,11 @@ func fetchMKVRange(ctx context.Context, client *http.Client, source string, hdrs
 			return nil, err
 		}
 	}
-	buf, err := io.ReadAll(io.LimitReader(resp.Body, want))
-	if err != nil {
+	if want > mkvMaxSegBytes {
+		return io.ReadAll(io.LimitReader(resp.Body, want))
+	}
+	buf := make([]byte, want)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil {
 		return nil, err
 	}
 	return buf, nil

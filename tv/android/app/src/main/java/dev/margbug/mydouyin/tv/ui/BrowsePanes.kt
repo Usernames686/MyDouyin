@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,16 +21,20 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -111,6 +116,7 @@ private fun HeroHeader(card: MediaCard?) {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ShelvesFeed(vm: AppViewModel, key: String, page: FeedPage) {
+    val isTv = LocalIsTv.current
     val horizontal = !vm.mode.vertical
     val continueRow = vm.history.valueOrNull?.filter { it.source == vm.mode && it.progressSec > 0 }.orEmpty()
     val shelves = buildList {
@@ -119,11 +125,11 @@ private fun ShelvesFeed(vm: AppViewModel, key: String, page: FeedPage) {
         if (page.items.isNotEmpty()) add(Shelf("all", "全部", page.items.first().aspect, page.items))
     }
     Column(Modifier.fillMaxSize()) {
-        if (horizontal) HeroHeader(vm.hero ?: page.hero ?: shelves.firstOrNull()?.items?.firstOrNull())
+        if (isTv && horizontal) HeroHeader(vm.hero ?: page.hero ?: shelves.firstOrNull()?.items?.firstOrNull())
         CompositionLocalProvider(LocalBringIntoViewSpec provides ColumnPivot) {
             LazyColumn(
                 Modifier.fillMaxSize().focusRestorer(),
-                contentPadding = PaddingValues(top = 12.dp, bottom = 120.dp),
+                contentPadding = PaddingValues(top = 12.dp, bottom = if (isTv) 120.dp else 20.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 itemsIndexed(shelves, key = { _, s -> s.id }) { row, shelf -> ShelfRow(vm, key, shelf, first = row == 0) }
@@ -170,7 +176,8 @@ private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedP
         items.isNotEmpty() -> items.first().aspect
         else -> Aspect.LANDSCAPE
     }
-    val columns = if (aspect == Aspect.LANDSCAPE) 4 else 6
+    val isTv = LocalIsTv.current
+    val mode = vm.mode
     Column(Modifier.fillMaxSize()) {
         if (page.filters.isNotEmpty()) {
             Column(Modifier.padding(bottom = 8.dp).focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -191,30 +198,53 @@ private fun GridFeed(vm: AppViewModel, key: String, tab: ChannelTab, page: FeedP
             StatusMessage("这里还没有内容")
             return@Column
         }
-        CompositionLocalProvider(LocalBringIntoViewSpec provides ColumnPivot) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                modifier = Modifier.fillMaxSize().focusRestorer(),
-                contentPadding = PaddingValues(top = 10.dp, bottom = 120.dp, start = 6.dp, end = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
-                itemsIndexed(items, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
-                    val focusKey = "$key/grid/${card.id}/$i"
-                    MediaCardView(
-                        card = card,
-                        aspect = aspect,
-                        width = null,
-                        onClick = { vm.openCard(card, items, key) },
-                        onFocused = {
-                            vm.onCardFocused(card, focusKey)
-                            if (i >= items.size - columns * 2) vm.loadMore(vm.mode, tab.id)
-                        },
-                        restoreFocus = vm.restoreFocusKey == focusKey || (i == 0 && vm.restoreFocusKey == FOCUS_FIRST),
-                        onRestored = { vm.restoreFocusKey = null },
-                    )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val columns = if (isTv) {
+                if (aspect == Aspect.LANDSCAPE) 4 else 6
+            } else tabletColumns(maxWidth - 12.dp, cardWidth(aspect), 16.dp)
+            val grid = rememberLazyGridState()
+            if (!isTv && page.hasMore) {
+                LaunchedEffect(grid, key, page.nextCursor, columns, items.size) {
+                    snapshotFlow {
+                        val layout = grid.layoutInfo
+                        layout.totalItemsCount == items.size && nearGridEnd(layout.visibleItemsInfo.lastOrNull()?.index, items.size, columns)
+                    }.collect { nearEnd ->
+                        if (nearEnd) vm.loadMore(mode, tab.id)
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalBringIntoViewSpec provides ColumnPivot) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.fillMaxSize().focusRestorer(),
+                    state = grid,
+                    contentPadding = PaddingValues(top = 10.dp, bottom = if (isTv) 120.dp else 20.dp, start = 6.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    itemsIndexed(items, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
+                        val focusKey = "$key/grid/${card.id}/$i"
+                        MediaCardView(
+                            card = card,
+                            aspect = aspect,
+                            width = null,
+                            onClick = { vm.openCard(card, items, key) },
+                            onFocused = {
+                                vm.onCardFocused(card, focusKey)
+                                if (isTv && nearGridEnd(i, items.size, columns)) vm.loadMore(mode, tab.id)
+                            },
+                            restoreFocus = vm.restoreFocusKey == focusKey || (i == 0 && vm.restoreFocusKey == FOCUS_FIRST),
+                            onRestored = { vm.restoreFocusKey = null },
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+internal fun tabletColumns(width: Dp, cardWidth: Dp, spacing: Dp): Int =
+    ((width + spacing) / (cardWidth + spacing)).toInt().coerceAtLeast(1)
+
+internal fun nearGridEnd(lastVisible: Int?, total: Int, columns: Int): Boolean =
+    lastVisible != null && total > 0 && lastVisible >= total - columns * 2

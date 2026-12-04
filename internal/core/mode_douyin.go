@@ -36,8 +36,10 @@ type dyMode struct {
 	notes  *cursorPages[dy.Comment]
 	videos *videoCache
 
-	mu      sync.Mutex
-	account string
+	mu             sync.Mutex
+	account        string
+	cookieFileInfo os.FileInfo
+	cookieSignedIn bool
 }
 
 func newDYMode(e *env) (adapter, error) {
@@ -49,14 +51,36 @@ func newDYMode(e *env) (adapter, error) {
 	return &dyMode{e: e, c: c, pages: newCursorPages[dy.Video](), notes: newCursorPages[dy.Comment](), videos: newVideoCache()}, nil
 }
 
-// signedIn reads the login's cookies as SaveCookies left them.
+// signedIn reuses the parsed login state while the cookie file is unchanged.
 func (m *dyMode) signedIn() bool {
-	b, err := os.ReadFile(filepath.Join(m.e.profileDir, "cookies.json"))
+	path := filepath.Join(m.e.profileDir, "cookies.json")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info, err := os.Stat(path)
+	if err != nil {
+		m.cookieFileInfo = nil
+		return false
+	}
+	sameFile := func(a, b os.FileInfo) bool {
+		return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	}
+	if sameFile(info, m.cookieFileInfo) {
+		return m.cookieSignedIn
+	}
+	m.cookieFileInfo = nil
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return false
 	}
-	var cs []dy.Cookie
-	return json.Unmarshal(b, &cs) == nil && dy.LoggedIn(cs)
+	var cookies []dy.Cookie
+	if json.Unmarshal(raw, &cookies) != nil {
+		return false
+	}
+	signedIn := dy.LoggedIn(cookies)
+	if after, err := os.Stat(path); err == nil && sameFile(info, after) {
+		m.cookieFileInfo, m.cookieSignedIn = after, signedIn
+	}
+	return signedIn
 }
 
 func (m *dyMode) Info(context.Context) ModeInfo {

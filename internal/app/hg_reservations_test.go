@@ -14,6 +14,7 @@ import (
 // A season to come: its detail page offers the reservation where it said
 // 暂未上线, and the season pills say it is reserved.
 func TestHGReserveUpcomingSeason(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		getSeriesFn: func(_ context.Context, id string) (hg.Series, error) {
 			return hg.Series{ID: id, Title: "逆袭千金", ReleaseStatus: hg.ReleaseUpcoming}, nil
@@ -71,6 +72,7 @@ func TestHGReserveUpcomingSeason(t *testing.T) {
 // marks 追剧 until it is watched, and 我的预约 lists it to watch above what
 // is still to come.
 func TestHGReleaseCheck(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var asked [][]string
 	svc := &playerStubHGService{}
@@ -140,6 +142,7 @@ func TestHGReleaseCheck(t *testing.T) {
 
 // A click on the release notification opens the series in 红果, from any mode.
 func TestHGReleaseNoticeOpensDetail(t *testing.T) {
+	t.Parallel()
 	a, tt := newHGTestApp(t, &stubHGService{})
 	tt.Frame()
 	if a.hgOpenReleaseNotice("chat:ada") || a.mode == modeHongguo {
@@ -159,6 +162,7 @@ func TestHGReleaseNoticeOpensDetail(t *testing.T) {
 
 // The timer starts 红果 outside it only for reservations still to come.
 func TestHGReleaseTick(t *testing.T) {
+	t.Parallel()
 	asked := make(chan []string, 1)
 	svc := &stubHGService{batchFn: func(_ context.Context, ids []string) ([]hg.Series, error) {
 		asked <- ids
@@ -196,6 +200,7 @@ func TestHGReleaseTick(t *testing.T) {
 // notifications and submits to the Hongguo account through one button; when
 // cloud reservations later show it online, the local unread notice fires once.
 func TestHGReserveSyncsCloudAndCloudOnlineNotifiesOnce(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{
 		loggedIn: true,
 		account:  hg.Account{BizUserID: "1", Name: "追剧达人"},

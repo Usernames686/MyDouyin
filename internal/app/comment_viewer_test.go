@@ -13,6 +13,7 @@ import (
 )
 
 func TestCommentPictureClickOpensLightboxAndEscapeKeepsComments(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	img := image.NewRGBA(image.Rect(0, 0, 800, 600))
 	for y := range 600 {

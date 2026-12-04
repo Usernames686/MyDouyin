@@ -14,6 +14,7 @@ import (
 // A picture loads once however often it is asked for, a failed one is not
 // asked for again, and past keepPictures those not shown in a frame go.
 func TestImages(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2)))
 	var fetches atomic.Int32
@@ -61,6 +62,7 @@ func TestImages(t *testing.T) {
 }
 
 func TestAnimatedWebPShowsFirstFrame(t *testing.T) {
+	t.Parallel()
 	const redThenBlue = "524946468400000057454250565038580a00000002000000030000030000" +
 		"414e494d06000000ffffffff0000414e4d46280000000000000000000300" +
 		"00030000fa0000025650384c0f0000002f03c000000710e58ffe0722a2ff" +
@@ -88,6 +90,7 @@ func TestAnimatedWebPShowsFirstFrame(t *testing.T) {
 }
 
 func TestImagesSizedAndReleasePixels(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 800, 800)))
 	done := make(chan func(), 4)
@@ -118,6 +121,7 @@ func TestImagesSizedAndReleasePixels(t *testing.T) {
 }
 
 func TestImagesFullUsesHigherResolutionThanThumbnail(t *testing.T) {
+	t.Parallel()
 	var buf bytes.Buffer
 	png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1200, 900)))
 	done := make(chan func(), 4)

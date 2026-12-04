@@ -10,6 +10,9 @@ import (
 )
 
 func TestStreamPlayerDrawsAndLoops(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow playback/wall-clock test in short mode")
+	}
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +82,31 @@ func TestStreamPlayerDrawsAndLoops(t *testing.T) {
 	}
 }
 
+func TestLivePictureTimeoutAfterWindowReturns(t *testing.T) {
+	t.Parallel()
+	vp, err := ui.NewVideoPlayer(still{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	p := &streamPlayer{room: true, engine: vp}
+	now := time.Now()
+	p.watchState(now, true, false, true, 0)
+	now = now.Add(time.Minute) // no draws while minimized
+	for i := 0; i <= 5; i++ {
+		p.Play() // a feed sync during playback must not restart the timer
+		p.watchState(now.Add(time.Duration(i)*time.Second), true, false, true, time.Duration(i+60)*time.Second)
+		if i < 5 && p.Err() != nil {
+			t.Fatalf("timed out after %d visible seconds", i)
+		}
+	}
+	if p.Err() != errLivePictureStalled {
+		t.Fatalf("frozen picture with advancing audio: %v", p.Err())
+	}
+}
+
 func TestStreamWatchDoesNotFailWhileAdvancingAndClearsRecoveredTimeout(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	p := &streamPlayer{}
 
@@ -117,6 +144,7 @@ func TestStreamWatchDoesNotFailWhileAdvancingAndClearsRecoveredTimeout(t *testin
 // position stands still fails all the same, while a muted one, which MyGo
 // may hold still, does not.
 func TestStreamWatchFailsAStillVideoWithSoundThatReportsNoBuffering(t *testing.T) {
+	t.Parallel()
 	t0 := time.Date(2026, 11, 28, 15, 0, 0, 0, time.UTC)
 	for _, mustAdvance := range []bool{true, false} {
 		p := &streamPlayer{}

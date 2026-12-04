@@ -35,6 +35,9 @@ func readTSFixture(t *testing.T, name string) []byte {
 // with .ts, plays as live HLS; where it breaks, it is opened again and its
 // timeline goes on after a discontinuity (#30).
 func TestTSLivePlaysAsHLS(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
 	withHEVCToFMP4(t, false)
 	for _, tc := range []struct {
 		name, path, file string
@@ -67,6 +70,10 @@ func TestTSLivePlaysAsHLS(t *testing.T) {
 }
 
 func TestTSLiveRecoveryRenditions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		mfRawMP2 bool

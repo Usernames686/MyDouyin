@@ -16,7 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -173,6 +173,12 @@ class PlaybackController(
         p.seekTo((p.currentPosition + seconds * 1000L).coerceIn(0, dur))
     }
 
+    fun seekTo(positionMs: Long) {
+        if (session?.isLive != false) return
+        val duration = durationMs()
+        if (duration > 0) player?.seekTo(positionMs.coerceIn(0, duration))
+    }
+
     fun setPlaybackSpeed(value: Float) {
         speed = value
         player?.setPlaybackSpeed(value)
@@ -219,11 +225,9 @@ class PlaybackController(
     }
 
     private fun mediaSource(s: PlaySession): MediaSource {
-        val http = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(20_000)
-            .setDefaultRequestProperties(s.headers)
+        // Streams come from the core's loopback media server: its client skips the system proxy.
+        val core = checkNotNull(client()) { "core stopped" }
+        val http = OkHttpDataSource.Factory(core.http).setDefaultRequestProperties(s.headers)
         val item = MediaItem.Builder().setUri(s.streamUrl).apply {
             when (s.streamKind) {
                 StreamType.HLS -> setMimeType(MimeTypes.APPLICATION_M3U8)

@@ -11,6 +11,10 @@ import (
 // AVPlayer plays a live MPEG-TS, which it cannot fetch itself, through the
 // proxy, whether its address has no extension or .ts (#30).
 func TestTSLivePlaysInAVPlayer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	for _, tc := range []struct{ path, fixture string }{
 		{"/live/user/pass/88", "avc_aac.ts"},
 		{"/live/88.ts", "avc_aac.ts"},

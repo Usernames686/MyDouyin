@@ -5,6 +5,7 @@ package app
 import "testing"
 
 func TestWindowsCaptionButtonsKeepNotificationsClear(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	tt := newTester(a)
 	for _, name := range []string{"私信", "通知"} {

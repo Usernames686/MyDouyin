@@ -11,6 +11,7 @@ import (
 // source's peak, not the turned-down one: a stream peaking at full scale
 // behind the leveler's own cut is still loud, and stays cut.
 func TestRecoverSourcePeakKeepsLevelStable(t *testing.T) {
+	t.Parallel()
 	s := NewScalarLeveler(LoudnessMeta{})
 	vol := 1.0
 	for range 200 { // 10 s at the meter's 20 Hz

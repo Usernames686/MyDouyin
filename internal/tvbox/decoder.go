@@ -686,7 +686,7 @@ func stripJSONComments(s string) string {
 }
 
 func isLivePlaylist(text string) bool {
-	return strings.HasPrefix(text, "#EXTM3U") || strings.Contains(text, "#genre#")
+	return isM3U(text) || strings.Contains(text, "#genre#")
 }
 
 // resolveRef resolves "./" and "../" references against the config location

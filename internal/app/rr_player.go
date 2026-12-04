@@ -466,6 +466,7 @@ func (a *app) rrStopPlayer() {
 		}
 		a.rr.player = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	if a.theater || a.fullScreen() {
@@ -600,7 +601,7 @@ func (a *app) rrTogglePlay() {
 	}
 	if rp.finished {
 		rp.finished = false
-		rp.jump(0)
+		a.rrSeek(rp, 0)
 		rp.paused = false
 		rp.playMedia(a.loudness(), a.muted)
 		return
@@ -1851,6 +1852,9 @@ func (a *app) rrStage(c *ui.Context, r *rrApp, rp *rrPlayer, attachFooter bool) 
 			top, height := biliPictureBand(rp.pl.vp, bounds)
 			ui.Box(c.Key("rr-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "rr-danmaku-layer", !rp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+					if rp.seeking && rp.isSeeking() {
+						return nil, seekPollEvery
+					}
 					if overBar || rp.hud.overlayHovered {
 						pt = dmPointer{}
 					}
@@ -2125,6 +2129,7 @@ func (a *app) rrProgress(c *ui.Context, rp *rrPlayer, at, dur time.Duration) {
 	if rp.dragging {
 		pointer = rp.dragAt
 	}
+	accent := pal.accent
 	bar.Draw(func(p *ui.Painter, rect ui.Rect) {
 		f := f
 		if rp.pl.vp != nil && !rp.dragging && dur > 0 {
@@ -2143,7 +2148,7 @@ func (a *app) rrProgress(c *ui.Context, rp *rrPlayer, at, dur time.Duration) {
 		if hot && !rp.dragging && pointer > f {
 			p.Fill(ui.Rect{X: rect.X, Y: y, W: rect.W * pointer, H: h}, ui.RGBA(255, 255, 255, 0.5), h/2)
 		}
-		p.Fill(ui.Rect{X: rect.X, Y: y, W: rect.W * f, H: h}, pal.accent, h/2)
+		p.Fill(ui.Rect{X: rect.X, Y: y, W: rect.W * f, H: h}, accent, h/2)
 		if hot {
 			const k = 13
 			p.Fill(ui.Rect{X: rect.X + rect.W*f - k/2, Y: y + h/2 - k/2, W: k, H: k}, white, k/2)
@@ -2245,12 +2250,13 @@ func (a *app) rrVolumeButton(c *ui.Context, rp *rrPlayer) {
 		if sl.Changed() {
 			a.setVolume(v, false)
 		}
+		accent := pal.accent
 		sl.Draw(func(p *ui.Painter, rect ui.Rect) {
 			top, foot := rect.Y+knob/2, rect.Y+rect.H-knob/2
 			x := rect.X + (rect.W-track)/2
 			y := foot - (foot-top)*float32(v)
 			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, pal.accent, track/2)
+			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
 			p.Fill(ui.Rect{X: rect.X + (rect.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
 		m := iconButton(c.Key("rr-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)

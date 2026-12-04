@@ -2,9 +2,11 @@ package app
 
 import (
 	"errors"
+	"log"
 	"time"
 
 	"douyin/internal/dy"
+	"github.com/egoist/mygo/ui"
 )
 
 type videoFeedbackAction uint8
@@ -17,6 +19,14 @@ const (
 type videoFeedbackState struct {
 	pending     bool
 	recommended *bool
+}
+
+const videoFeedbackNoticeTime = 2 * time.Second
+
+type videoFeedbackNotice struct {
+	page  *page
+	text  string
+	until time.Time // zero while waiting for Douyin
 }
 
 func (a *app) videoRecommended(s *slot) bool {
@@ -32,6 +42,10 @@ func (a *app) videoRecommended(s *slot) bool {
 func (a *app) canMarkNotInterested(s *slot) bool {
 	return a.mode == modeDouyin && s != nil && s.v.ID != "" && s.v.Live == nil &&
 		a.markNotInterested != nil && a.cur() == a.feed
+}
+
+func (a *app) canRecommend(s *slot) bool {
+	return a.mode == modeDouyin && s != nil && s.v.ID != "" && s.v.Live == nil && a.setRecommended != nil
 }
 
 func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
@@ -51,7 +65,7 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 		send = func() error { return mark(id) }
 		label = "不感兴趣"
 	} else {
-		if a.setRecommended == nil {
+		if !a.canRecommend(s) {
 			return
 		}
 		set := a.setRecommended
@@ -74,6 +88,15 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 	}
 	state.pending = true
 	a.moreOpen = false
+	pending := "正在推荐…"
+	switch {
+	case action == feedbackNotInterested:
+		pending = "正在标记不感兴趣…"
+	case !want:
+		pending = "正在取消推荐…"
+	}
+	notice := &videoFeedbackNotice{page: p, text: pending}
+	a.feedbackNotice = notice
 	go func() {
 		err := send()
 		a.post(func() {
@@ -87,24 +110,45 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 			if state.recommended == nil {
 				delete(a.videoFeedback, id)
 			}
+			result := "已标记不感兴趣"
+			switch {
+			case err != nil:
+				result = label + "没成功：" + err.Error()
+				log.Print(result)
+			case action == feedbackRecommend:
+				result = onOff(want, "已推荐给朋友", "已取消推荐")
+			}
+			notice.text, notice.until = result, a.clockNow().Add(videoFeedbackNoticeTime)
 			if a.mode != modeDouyin {
 				return
 			}
-			if err != nil {
-				a.toast = label + "没成功：" + err.Error()
-				if errors.Is(err, dy.ErrNeedLogin) {
-					a.recheckLogin(label)
-				}
-				return
+			if errors.Is(err, dy.ErrNeedLogin) {
+				a.recheckLogin(label)
 			}
-			if action == feedbackRecommend {
-				a.toast = onOff(want, "已推荐给朋友", "已取消推荐")
-				return
-			}
-			a.toast = "已标记不感兴趣"
-			if a.shownVideo() == s && a.cur() == p && a.lastNav == nav {
+			if err == nil && action == feedbackNotInterested && a.shownVideo() == s && a.cur() == p && a.lastNav == nav {
 				a.moveVideo(p, p.idx+1, 1, time.Now())
 			}
 		})
 	}()
+}
+
+func (a *app) drawVideoFeedback(c *ui.Context, p *page) {
+	notice := a.feedbackNotice
+	if notice == nil || a.mode != modeDouyin || notice.page != p {
+		return
+	}
+	if !notice.until.IsZero() {
+		left := notice.until.Sub(a.clockNow())
+		if left <= 0 {
+			a.feedbackNotice = nil
+			return
+		}
+		c.After(left)
+	}
+	ui.Box(c.Key("video-feedback")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().ZIndex(22).PassThrough().Children(func() {
+		ui.Box(c).Center().MaxWidth(380).Padding(8, 15).Radius(10).PassThrough().
+			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 5, 18, -4, pal.cardShadow).Children(func() {
+			ui.Text(c, notice.text).FontSize(13).FontWeight(600).TextColor(pal.text).MaxLines(3).TextAlign(ui.Center).Role(ui.RoleStatus).PassThrough()
+		})
+	})
 }

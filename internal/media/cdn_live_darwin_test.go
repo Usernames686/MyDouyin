@@ -14,6 +14,7 @@ import (
 // Opt-in: reads a public recommendation, compares full download with AVPlayer
 // time to first picture, and leaves a reusable fixture in DY_PERF_DIR.
 func TestCDNStart(t *testing.T) {
+	t.Parallel()
 	dir := os.Getenv("DY_PERF_DIR")
 	if dir == "" {
 		t.Skip("DY_PERF_DIR not set")

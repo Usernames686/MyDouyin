@@ -17,9 +17,6 @@ const tvFilterRowsFolded = 2
 // site selector and search, and the active root or pushed page.
 func (a *app) tvView(c *ui.Context) {
 	t := a.ensureTV()
-	if t.img != nil {
-		defer t.img.sweep()
-	}
 	a.tvEnsureActiveLoaded()
 	if t.loaded != nil {
 		a.tvStartCompanionUI()
@@ -1073,14 +1070,15 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 	id := p.title + "\x00" + p.cover
 	if lp := &t.posterPress; btn.Pressed() {
 		if lp.id != id {
-			*lp = tvLongPress{id: id, since: time.Now()}
+			*lp = tvLongPress{id: id, since: c.Now()}
 		}
 		if !lp.fired {
-			if time.Since(lp.since) >= tvLongPressDelay {
+			remaining := tvLongPressDelay - c.Now().Sub(lp.since)
+			if remaining <= 0 {
 				lp.fired = true
 				a.tvSearch(p.title)
 			} else {
-				c.Invalidate()
+				c.After(remaining)
 			}
 		}
 	} else if lp.id == id {

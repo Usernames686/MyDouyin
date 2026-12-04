@@ -49,6 +49,7 @@ func waitPosted(t *testing.T, a *app, ok func() bool) {
 // Toggling "跳过直播开关" in 设置 -> 播放 persists to settings.json and reloads
 // on next launch; a legacy settings.json without skipLive defaults to false.
 func TestSkipLiveSettingsPersistence(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	legacyFile := filepath.Join(dir, "legacy.json")
@@ -84,6 +85,7 @@ func TestSkipLiveSettingsPersistence(t *testing.T) {
 		t.Fatal("clicking 跳过直播开关 did not enable skipLive")
 	}
 
+	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
 	if err != nil || !strings.Contains(string(b), `"skipLive": true`) {
 		t.Fatalf("settings.json missing skipLive=true: %s, err=%v", b, err)
@@ -100,6 +102,7 @@ func TestSkipLiveSettingsPersistence(t *testing.T) {
 // all-live batches, stop after maxEmptySkipBatches on an infinite all-live
 // source, and leave the dedicated 直播 tab completely unfiltered.
 func TestSkipLiveFeedFilteringAndLiveTabUnaffected(t *testing.T) {
+	t.Parallel()
 	batches := [][]dy.Video{
 		{testLiveVideo("live-1", "主播1"), testLiveVideo("live-2", "主播2")},
 		{testLiveVideo("live-3", "主播3"), testNormalVideo("v-1", "正常视频1"), testNormalVideo("v-2", "正常视频2")},
@@ -174,6 +177,7 @@ func TestSkipLiveFeedFilteringAndLiveTabUnaffected(t *testing.T) {
 // skips to the next non-live video, closes live chat & comment sheet, shows the
 // guidance toast, and never renders on a dedicated liveOnly page.
 func TestSkipLiveBarChipAndImmediateSkip(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	feed := stub("推荐", 2)
 	feed.list[0].v = testLiveVideo("live-cur", "主播A")
@@ -224,6 +228,7 @@ func TestSkipLiveBarChipAndImmediateSkip(t *testing.T) {
 	if !tt.HasText("已开启跳过直播，可在「设置 → 播放」关闭") {
 		t.Fatalf("expected skip-live toast, got texts: %q", tt.Texts())
 	}
+	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
 	if err != nil || !strings.Contains(string(b), `"skipLive": true`) {
 		t.Fatalf("clicking 跳过直播 did not persist skipLive: %s, err=%v", b, err)
@@ -243,6 +248,7 @@ func TestSkipLiveBarChipAndImmediateSkip(t *testing.T) {
 // keeps the current video playing uninterrupted and steps straight to the next
 // non-live video.
 func TestSkipLivePreservesCurrentVideoAndStepsOverPruned(t *testing.T) {
+	t.Parallel()
 	feed := stub("推荐", 5)
 	feed.list[0].v = testNormalVideo("v0", "视频0")
 	feed.list[1].v = testLiveVideo("live1", "主播1")
@@ -276,6 +282,7 @@ func TestSkipLivePreservesCurrentVideoAndStepsOverPruned(t *testing.T) {
 // non-done feed triggers fetching the next page and lands on the first non-live
 // video that arrives.
 func TestSkipLiveLastItemFetchesNextBatch(t *testing.T) {
+	t.Parallel()
 	nextBatch := make(chan []dy.Video, 1)
 	feed := &page{
 		title: "推荐",
@@ -310,6 +317,7 @@ func TestSkipLiveLastItemFetchesNextBatch(t *testing.T) {
 // A feed whose batches are all live rooms stops fetching after
 // maxEmptySkipBatches and says so where 载入中… would otherwise stay forever.
 func TestSkipLiveAllLiveBatchesStopWithMessage(t *testing.T) {
+	t.Parallel()
 	var fetches atomic.Int32
 	feed := &page{
 		title: "推荐",

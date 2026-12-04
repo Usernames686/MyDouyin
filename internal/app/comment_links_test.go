@@ -10,6 +10,7 @@ import (
 )
 
 func TestPinBadgeOnlyOnWorks(t *testing.T) {
+	t.Parallel()
 	p := stub("@作者", 3)
 	p.grid, p.authorID = true, "author"
 	p.list[0].v.Pinned, p.list[1].v.Pinned = true, true
@@ -28,6 +29,7 @@ func TestPinBadgeOnlyOnWorks(t *testing.T) {
 }
 
 func TestCommentInlineLinkClickAndGroupEscape(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	const target = "https://example.org/comment"
 	const text = "看看这个链接，后面还有正文"
@@ -59,6 +61,7 @@ func TestCommentInlineLinkClickAndGroupEscape(t *testing.T) {
 }
 
 func TestCommentAuthorAvatarAndNameOpenProfile(t *testing.T) {
+	t.Parallel()
 	var a *app
 	a = withRoots(&app{
 		pages: []*page{stub("推荐", 1)},
@@ -126,6 +129,7 @@ func TestCommentAuthorAvatarAndNameOpenProfile(t *testing.T) {
 // Douyin links in comments open in the app: a user's page as their videos,
 // a video or note as itself; a link elsewhere is left to the browser.
 func TestDouyinLinksOpenInApp(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	var authors []string
 	a.openAuthorFn = func(_ *page, _ string, id string) { authors = append(authors, id) }

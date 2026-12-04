@@ -10,6 +10,7 @@ import (
 // Decoding a real Douyin clip yields frames with picture, audio with sound,
 // and rewinding starts over. Skipped unless DY_TEST_MP4 names a clip.
 func TestDecodeClip(t *testing.T) {
+	t.Parallel()
 	path := os.Getenv("DY_TEST_MP4")
 	if path == "" {
 		t.Skip("DY_TEST_MP4 not set")

@@ -14,6 +14,7 @@ import (
 // 刷剧 (#47) plays a random drama from 发现 at once; ↓ and the wheel play
 // another one, ↑ the one before, and Back leaves for the root it came from.
 func TestHGFeedSwipesDramas(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
 			if channel != "推荐" {
@@ -71,6 +72,7 @@ func TestHGFeedSwipesDramas(t *testing.T) {
 // not open by itself on each drama, but stays as the user left it; and set to
 // 漫剧 it plays only 漫剧, at once and after, kept for the next launch.
 func TestHGFeedKeepsScreenPanelAndScope(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
 			switch channel {
@@ -146,6 +148,7 @@ func TestHGFeedKeepsScreenPanelAndScope(t *testing.T) {
 // past its last to the next drama and before its first back to the one
 // before; the choice is kept for the next launch.
 func TestHGFeedSwipesEpisodes(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, _ string) (hg.Page[hg.Series], error) {
 			if channel != "推荐" {

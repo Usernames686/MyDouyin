@@ -57,6 +57,7 @@ func TestLoudnessNormSettingsPersistence(t *testing.T) {
 	if opts := a.vodOptions(dy.Video{}); !opts.LoudnessNorm {
 		t.Fatal("a video opened after turning 音量均衡 on does not level")
 	}
+	flushTestSettings(t, a)
 	b, err := os.ReadFile(file)
 	if err != nil || !strings.Contains(string(b), `"loudnessNorm": true`) {
 		t.Fatalf("settings.json missing loudnessNorm=true: %s, err=%v", b, err)
@@ -76,6 +77,7 @@ func TestLoudnessNormSettingsPersistence(t *testing.T) {
 	if a.loudnessNorm || loudnessNormNow.Load() {
 		t.Fatal("clicking 音量均衡开关 again did not turn it off")
 	}
+	flushTestSettings(t, a)
 	b, _ = os.ReadFile(file)
 	if strings.Contains(string(b), `"loudnessNorm": true`) {
 		t.Fatalf("settings.json kept loudnessNorm=true after turning it off: %s", b)

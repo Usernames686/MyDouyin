@@ -159,6 +159,114 @@ func TestQRLoginVerifiesThenSavesSession(t *testing.T) {
 	}
 }
 
+func TestCompleteCookieLoginVerifiesThenSavesSession(t *testing.T) {
+	s, f := newTestAccount(t)
+	const profilePath = "/reading/user/info/v1/"
+	const wantCookie = "sessionid=web-session; uid_tt=uid"
+	f.handle(profilePath, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Cookie") != wantCookie || r.Header.Get("x-tt-token") != "" {
+			t.Error("profile request did not use the filtered cookie-only credentials")
+		}
+		profileOK(w, r)
+	})
+	acc, err := s.CompleteCookieLogin(t.Context(), map[string]string{
+		"uid_tt": "uid", "sessionid": "web-session", "tracking": "drop", "uid_tt_ss": "", "sid_tt": "bad;value",
+	})
+	if err != nil || acc.BizUserID != "7001" || !s.LoggedIn() || f.count(profilePath) != 1 {
+		t.Fatalf("complete = %+v, %v; logged in=%v, profile calls=%d", acc, err, s.LoggedIn(), f.count(profilePath))
+	}
+	info, err := os.Stat(s.sessionPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("session file: %v, %v", info, err)
+	}
+	raw, err := os.ReadFile(s.sessionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved accountSession
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Cookie != wantCookie || saved.Token != "" || saved.Account != acc {
+		t.Fatal("saved session does not match the verified cookie-only login")
+	}
+}
+
+func TestCompleteCookieLoginRejectsInvalidSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cookies map[string]string
+		want    error
+		hits    int
+	}{
+		{name: "missing session", cookies: map[string]string{"uid_tt": "uid", "tracking": "tracking"}},
+		{name: "invalid header", cookies: map[string]string{"sessionid": "bad\r\nvalue"}},
+		{name: "unprovisioned", cookies: map[string]string{"sessionid": "web-session"}, want: ErrAccountNotProvisioned, hits: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newTestAccount(t)
+			const profilePath = "/reading/user/info/v1/"
+			f.handle(profilePath, func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user_id": 42}})
+			})
+			_, err := s.CompleteCookieLogin(t.Context(), tc.cookies)
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || f.count(profilePath) != tc.hits {
+				t.Fatalf("complete error=%v, profile calls=%d", err, f.count(profilePath))
+			}
+			if s.LoggedIn() {
+				t.Fatal("rejected login changed the active account")
+			}
+			if _, err := os.Stat(s.sessionPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("session file after rejected login: %v", err)
+			}
+		})
+	}
+	t.Run("no profile directory", func(t *testing.T) {
+		s := &AccountService{}
+		if _, err := s.CompleteCookieLogin(t.Context(), map[string]string{"sessionid": "web-session"}); !errors.Is(err, ErrNoProfileDir) {
+			t.Fatalf("complete error=%v, want %v", err, ErrNoProfileDir)
+		}
+	})
+}
+
+func TestCompleteCookieLoginDoesNotRestoreSessionAfterLogout(t *testing.T) {
+	s, f := newTestAccount(t)
+	requested, proceed := make(chan struct{}), make(chan struct{})
+	f.handle("/reading/user/info/v1/", func(w http.ResponseWriter, r *http.Request) {
+		close(requested)
+		select {
+		case <-proceed:
+			profileOK(w, r)
+		case <-r.Context().Done():
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.CompleteCookieLogin(ctx, map[string]string{"sessionid": "web-session"})
+		result <- err
+	}()
+	select {
+	case <-requested:
+	case <-ctx.Done():
+		t.Fatal("profile verification did not start")
+	}
+	if err := s.Logout(); err != nil {
+		t.Fatal(err)
+	}
+	close(proceed)
+	if err := <-result; err == nil || ctx.Err() != nil {
+		t.Fatalf("complete after logout error=%v, context=%v", err, ctx.Err())
+	}
+	if s.LoggedIn() {
+		t.Fatal("in-flight login restored the logged-out account")
+	}
+	if _, err := os.Stat(s.sessionPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("session file after logout: %v", err)
+	}
+}
+
 func TestQRRedirectAllowlist(t *testing.T) {
 	s := &AccountService{passport: passportBase}
 	base, _ := url.Parse(passportBase + "/")

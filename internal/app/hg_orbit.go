@@ -323,7 +323,7 @@ func (a *app) onHGOrbitChannelLoaded(h *hgApp, channel string) {
 }
 
 func (a *app) hgPrefetchOrbitCovers(h *hgApp) {
-	if h == nil || h.img == nil {
+	if a.mode != modeHongguo || h == nil || h.img == nil {
 		return
 	}
 	cards := h.currentOrbitCards()

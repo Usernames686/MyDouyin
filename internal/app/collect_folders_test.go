@@ -16,6 +16,7 @@ import (
 )
 
 func TestCollectFolderHover(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 2)
 	p.list[0].v.ID, p.list[1].v.ID = "71", "72"
 	a := withRoots(&app{pages: []*page{p}, c: &dy.Client{}, paused: true})
@@ -26,13 +27,13 @@ func TestCollectFolderHover(t *testing.T) {
 		t.Fatal("播放页没有收藏按钮")
 	}
 	tt.Move(star.X+star.W/2, star.Y+star.H/2)
-	tt.Advance(700 * time.Millisecond)
+	tt.Advance(550 * time.Millisecond)
 	if tt.HasText("选择收藏夹") {
-		t.Fatal("悬停不足一秒就弹出了收藏夹")
+		t.Fatal("悬停 550 毫秒就弹出了收藏夹")
 	}
-	tt.Advance(400 * time.Millisecond)
+	tt.Advance(100 * time.Millisecond)
 	if !tt.HasText("选择收藏夹") {
-		t.Fatal("悬停一秒后没有弹出收藏夹")
+		t.Fatal("悬停 650 毫秒后没有弹出收藏夹")
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(1100 * time.Millisecond)
@@ -41,7 +42,7 @@ func TestCollectFolderHover(t *testing.T) {
 	}
 	tt.Move(500, 300)
 	tt.Move(star.X+star.W/2, star.Y+star.H/2)
-	tt.Advance(1100 * time.Millisecond)
+	tt.Advance(650 * time.Millisecond)
 	if !tt.HasText("选择收藏夹") {
 		t.Fatal("再次悬停没有弹出收藏夹")
 	}
@@ -53,6 +54,10 @@ func TestCollectFolderHover(t *testing.T) {
 }
 
 func TestCollectIntoFolder(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("skipping slow playback/wall-clock test in short mode")
+	}
 	for _, tc := range []struct {
 		name, moveReply, wantToast string
 		alreadySaved               bool
@@ -124,6 +129,7 @@ func TestCollectIntoFolder(t *testing.T) {
 }
 
 func TestNewCollectFolder(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 1)
 	p.list[0].v.ID = "71"
 	client := &dy.Client{}

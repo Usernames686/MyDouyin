@@ -523,7 +523,7 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 		return
 	}
 	f := p.reviews
-	ui.Column(c.Key("hg-detail-reviews:"+p.seriesID)).Gap(12).Children(func() {
+	ui.Column(c.Key("hg-detail-reviews:" + p.seriesID)).Gap(12).Children(func() {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "剧评").FontSize(15).FontWeight(700).TextColor(pal.strong)
 			if f.score != "" {
@@ -575,7 +575,7 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 					if th != nil && th.open && len(th.items) > 0 {
 						ui.Column(c).Padding(6, 0, 2, 42).Gap(8).Children(func() {
 							for _, rep := range th.items {
-								ui.Row(c.Key("hgrevrep:"+rep.ID)).Gap(8).AlignItems(ui.Start).Children(func() {
+								ui.Row(c.Key("hgrevrep:" + rep.ID)).Gap(8).AlignItems(ui.Start).Children(func() {
 									a.hgAvatar(c, h, rep.AvatarURL, rep.Author, 22)
 									ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 										a.hgCommentContent(c, rep, 12.5, true)

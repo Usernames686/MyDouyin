@@ -1,5 +1,8 @@
 //go:build android
 
+// Android 6 has a nonempty system CA store that predates modern roots.
+//go:debug x509usefallbackroots=1
+
 // Command tvcore is libmydouyin_core.so, the Android TV app's Go core: three
 // JNI functions of dev.margbug.mydouyin.tv.core.CoreBridge start, stop and
 // trim internal/core in the app's process. Build it with
@@ -35,6 +38,8 @@ import (
 	"unsafe"
 
 	"douyin/internal/core"
+
+	_ "golang.org/x/crypto/x509roots/fallback" // Registers the CA bundle used by Go HTTPS clients.
 )
 
 var (

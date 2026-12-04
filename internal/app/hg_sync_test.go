@@ -8,6 +8,7 @@ import (
 )
 
 func TestHGProgressUploadKeepsPUGCAsSingleVideo(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}}
 	a, _ := newHGAuthTestApp(t, acct)
 	waitForUploads := func(n int) []hg.CloudProgress {
@@ -44,6 +45,7 @@ func TestHGProgressUploadKeepsPUGCAsSingleVideo(t *testing.T) {
 }
 
 func TestHGProgressUploadQueuesDistinctSeriesAndCoalescesPerSeries(t *testing.T) {
+	t.Parallel()
 	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1"}, uploadGo: make(chan struct{})}
 	a, _ := newHGAuthTestApp(t, acct)
 	waitForUploads := func(n int) []hg.CloudProgress {

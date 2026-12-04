@@ -37,10 +37,19 @@ var m3uAttrRe = regexp.MustCompile(`([\w-]+)="([^"]*)"`)
 // playlists; defaults are copied into each channel's headers.
 func parsePlaylist(text string, defaults map[string]string) []LiveChannel {
 	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n")
-	if strings.HasPrefix(strings.TrimSpace(text), "#EXTM3U") {
+	if isM3U(text) {
 		return parseM3U(text, defaults)
 	}
 	return parseLiveTXT(text, defaults)
+}
+
+// isM3U reports an M3U playlist by its header anywhere on the first line
+// (published lists ship stray bytes such as "&#EXTM3U") or by an #EXTINF
+// line, which a TVBox TXT playlist never has.
+func isM3U(text string) bool {
+	text = strings.TrimSpace(text)
+	first, _, _ := strings.Cut(text, "\n")
+	return strings.Contains(first, "#EXTM3U") || strings.HasPrefix(text, "#EXTINF") || strings.Contains(text, "\n#EXTINF")
 }
 
 func parseM3U(text string, defaults map[string]string) []LiveChannel {

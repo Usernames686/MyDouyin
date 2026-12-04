@@ -8,6 +8,7 @@ import (
 )
 
 func TestControlsAutoHideAndHoverReveal(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 2)
 	p.list[0].v.Duration = 60 * time.Second
 	p.list[0].v.Desc = "第一条测试视频"
@@ -165,6 +166,7 @@ func TestControlsAutoHideAndHoverReveal(t *testing.T) {
 }
 
 func TestControlsAutoHideSubtitleMenuPinned(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 1)
 	p.list[0].v.Duration = 60 * time.Second
 	p.list[0].v.Desc = "字幕测试视频"
@@ -203,6 +205,7 @@ func TestControlsAutoHideSubtitleMenuPinned(t *testing.T) {
 }
 
 func TestEscapeClosesStagePopovers(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		open func(a *app)

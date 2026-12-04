@@ -1,6 +1,8 @@
 #!/bin/bash
 # Package the optional MyTV Android source engine (GPL-3.0 xiugou-tv) for
-# MyTV's one-click install and upload it to Cloudflare R2:
+# MyTV's one-click install and upload it to Cloudflare R2, and to the GitHub
+# release v<ver> of the upstream fork, which MyDouyin falls back to when R2
+# cannot be reached (internal/netproxy/mirror.go):
 #   tvbox-engine-<ver>-darwin-arm64.zip   built from source with a jlink JRE
 #   tvbox-engine-<ver>-darwin-amd64.zip   the same, with an x86_64 JRE for Intel Macs
 #   tvbox-engine-<ver>-windows-amd64.zip  companion/dist + runtime/jre from the
@@ -16,7 +18,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 upstream=${TVBOX_ENGINE_UPSTREAM:-margbug01/xiugou-tv}
 win_runtime_repo=${TVBOX_ENGINE_WIN_RUNTIME_REPO:-qfw66/xiugou-tv}
 win_runtime_tag=${TVBOX_ENGINE_WIN_RUNTIME_TAG:-v1.3.0}
-version=1.3.2
+version=1.3.3
 upload=1
 out=
 upload_only=
@@ -47,6 +49,15 @@ upload_dir() { # packages first, so the manifest never points at a missing file
   for f in "$1"/tvbox-engine-*-source.tar.gz; do put "$f" "public, max-age=31536000, immutable" application/gzip; done
   put "$1/tvbox-engine.json" no-cache application/json
   echo "Done: $public_url/tvbox-engine.json"
+  local ver
+  ver=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$1/tvbox-engine.json")
+  echo "GitHub release v$ver on $upstream"
+  if gh release view "v$ver" -R "$upstream" >/dev/null 2>&1; then
+    gh release upload "v$ver" -R "$upstream" --clobber "$1"/tvbox-engine*
+  else
+    gh release create "v$ver" -R "$upstream" --latest --title "MyTV engine $ver" \
+      --notes "MyTV Android source engine $ver (GPL-3.0), mirror of $public_url/tvbox-engine.json" "$1"/tvbox-engine*
+  fi
 }
 if [[ -n $upload_only ]]; then
   upload_dir "$upload_only"

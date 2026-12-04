@@ -190,25 +190,15 @@ func (a *app) companionEngine(ctx context.Context) (string, error) {
 	return st.BaseURL, nil
 }
 
-// handoff sends it to every MyDouyin TV that is connected, to go on there.
-func (a *app) handoff(it hub.Item, pos time.Duration) {
-	if a.comp.srv == nil {
+// tvSendToLivingRoom sends what MyTV plays to the TV, at the point it is at, as
+// the player records it on the hub's timeline.
+func (a *app) tvSendToLivingRoom(tp *tvPlayer, send func(companion.Handoff) int) {
+	if send == nil {
 		a.toast = "先在设置里打开「客厅伴侣服务」"
 		return
 	}
-	n := a.comp.srv.Handoff(companion.Handoff{Item: it, PositionSec: int(pos.Seconds()), Episode: it.Episode})
-	if n == 0 {
-		a.toast = "没有在线的客厅电视"
-		return
-	}
-	a.toast = "已发送到客厅电视，从 " + fmtClock(pos) + " 继续"
-}
-
-// tvSendToLivingRoom sends what MyTV plays to the TV, at the point it is at, as
-// the player records it on the hub's timeline.
-func (a *app) tvSendToLivingRoom(tp *tvPlayer) {
 	pos := tp.currentPos()
-	a.handoff(hub.Item{
+	it := hub.Item{
 		Source:    hub.TVBox,
 		ID:        tvHubEncodeID(tp.site.Key, tp.vod.ID),
 		Episode:   tp.epIdx + 1,
@@ -218,7 +208,13 @@ func (a *app) tvSendToLivingRoom(tp *tvPlayer) {
 		Duration:  tp.duration(),
 		Progress:  pos,
 		WatchedAt: time.Now(),
-	}, pos)
+	}
+	h := companion.Handoff{Item: it, PositionSec: int(pos.Seconds()), Episode: max(0, tp.epIdx)}
+	if send(h) == 0 {
+		a.toast = "没有在线的客厅电视"
+		return
+	}
+	a.toast = "已发送到客厅电视，从 " + fmtClock(pos) + " 继续"
 }
 
 func fmtClock(d time.Duration) string {

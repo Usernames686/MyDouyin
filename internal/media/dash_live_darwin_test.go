@@ -17,6 +17,7 @@ import (
 // Bilibili DASH streams and deliver real video frames via AVFoundation (using
 // main_darwin_test.go's CFRunLoopRun) when BILI_LIVE_TEST=1 is set.
 func TestLiveBiliDASHPlayback(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BILI_LIVE_TEST") == "" {
 		t.Skip("set BILI_LIVE_TEST=1 to run live Bilibili DASH decode smoke test")
 	}
@@ -106,6 +107,7 @@ func TestLiveBiliDASHPlayback(t *testing.T) {
 }
 
 func TestLiveBiliLiveHLS(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BILI_LIVE_TEST") == "" {
 		t.Skip("set BILI_LIVE_TEST=1 to run live Bilibili live-HLS decode smoke test")
 	}
@@ -146,6 +148,7 @@ func TestLiveBiliLiveHLS(t *testing.T) {
 }
 
 func TestLivePGCFanren(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BILI_LIVE_TEST") == "" {
 		t.Skip("set BILI_LIVE_TEST=1")
 	}
@@ -191,6 +194,7 @@ func TestLivePGCFanren(t *testing.T) {
 }
 
 func TestLivePGCFanrenCodecs(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("BILI_LIVE_TEST") == "" {
 		t.Skip("set BILI_LIVE_TEST=1")
 	}

@@ -147,6 +147,15 @@ class RemoteMachineTest {
     }
 
     @Test
+    fun shortFeedMenuTogglesDockOncePerPress() {
+        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent))
+        d.down(MENU).down(MENU, repeat = 1).up(MENU)
+        assertEquals(ShortPhase.ACTION_DOCK, (d.state as RemoteState.ShortFeed).phase)
+        d.down(MENU).down(MENU, repeat = 1).up(MENU)
+        assertEquals(ShortPhase.FEED_PLAYING, (d.state as RemoteState.ShortFeed).phase)
+    }
+
+    @Test
     fun modalBackReturnsToWhereItOpened() {
         val player = RemoteState.LongPlayer(false, RemoteState.BrowseContent)
         val d = Driver(player).intent(UiIntent.OpenModal(ModalKind.PHONE_REMOTE))

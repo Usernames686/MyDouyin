@@ -71,6 +71,7 @@ func tail(chans [][]float32, frames int) [][]float32 {
 }
 
 func TestLoudnessKWeightCoefficients48k(t *testing.T) {
+	t.Parallel()
 	var f kWeightFilter
 	f.init(48000)
 	// ITU-R BS.1770-4 Table 1 (pre-filter) and Table 2 (RLB filter).
@@ -86,6 +87,7 @@ func TestLoudnessKWeightCoefficients48k(t *testing.T) {
 }
 
 func TestLoudnessLoudConverges(t *testing.T) {
+	t.Parallel()
 	p := NewLoudnessProcessor()
 	p.Reset(testRate, 2, LoudnessMeta{})
 	s := sine(dbToLinear(-6), testRate/2, 0)
@@ -98,6 +100,7 @@ func TestLoudnessLoudConverges(t *testing.T) {
 }
 
 func TestLoudnessQuietBoosts(t *testing.T) {
+	t.Parallel()
 	p := NewLoudnessProcessor()
 	p.Reset(testRate, 2, LoudnessMeta{})
 	s := sine(dbToLinear(-26), 3*testRate, 0)
@@ -112,6 +115,7 @@ func TestLoudnessQuietBoosts(t *testing.T) {
 }
 
 func TestLoudnessBlastIsLimitedAndCut(t *testing.T) {
+	t.Parallel()
 	p := NewLoudnessProcessor()
 	p.Reset(testRate, 2, LoudnessMeta{})
 	play(p, sine(dbToLinear(-16), testRate, 0))
@@ -136,6 +140,7 @@ func TestLoudnessBlastIsLimitedAndCut(t *testing.T) {
 }
 
 func TestLoudnessSilenceHoldsGain(t *testing.T) {
+	t.Parallel()
 	p := NewLoudnessProcessor()
 	p.Reset(testRate, 2, LoudnessMeta{})
 	play(p, sine(dbToLinear(-6), testRate, 0))
@@ -173,6 +178,7 @@ func TestLoudnessProcessDoesNotAllocate(t *testing.T) {
 }
 
 func TestMeasureLUFSInterleaved(t *testing.T) {
+	t.Parallel()
 	for _, dbfs := range []float64{0, -16} {
 		got, peak, ok := MeasureLUFSInterleaved(interleave(sine(dbToLinear(dbfs), 3*testRate, 0)), testRate, 2)
 		t.Logf("%g dBFS stereo 1 kHz sine: %.3f LUFS, peak %.4f", dbfs, got, peak)
@@ -189,6 +195,7 @@ func TestMeasureLUFSInterleaved(t *testing.T) {
 }
 
 func TestScalarLeveler(t *testing.T) {
+	t.Parallel()
 	nominal := dbToLinear(-LoudnessScalarHeadroomDB)
 	s := NewScalarLeveler(LoudnessMeta{})
 	for _, v := range []float64{0, 0.137, 0.5, 1} {
@@ -245,6 +252,7 @@ func TestScalarLeveler(t *testing.T) {
 // TestLoudnessEBUR128Live renders a loud and a quiet programme through the
 // processor and has ffmpeg's EBU R128 meter judge both input and output.
 func TestLoudnessEBUR128Live(t *testing.T) {
+	t.Parallel()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not on PATH")

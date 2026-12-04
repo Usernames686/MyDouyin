@@ -37,6 +37,8 @@ type streamPlayer struct {
 	lastUpdate, waitFrom time.Time
 	lastPos              time.Duration
 	hasPos               bool
+	room                 bool // Douyin live room with automatic reconnection
+	lastPictures         uint64
 	// MYDOUYIN_VIDEO_DIAG: whether the picture was ready, and when the
 	// position last moved on.
 	diagReady bool
@@ -50,6 +52,10 @@ const diagStall = 80 * time.Millisecond
 const noPictureFor = 20 * time.Second
 
 var errNoPicture = errors.New("media: the stream sent no picture for 20 s")
+
+const livePictureTimeout = 5 * time.Second
+
+var errLivePictureStalled = errors.New("media: live picture stopped advancing for 5 s")
 
 func newStreamPlayer(live *media.Live, loop bool) (*streamPlayer, error) {
 	if vp := live.Player(); vp != nil {
@@ -75,8 +81,10 @@ func newNativePlayer(live *media.Live, loop bool) (*streamPlayer, error) {
 
 // Play and Pause leave live to the caller, which sets its sound first.
 func (p *streamPlayer) Play() {
+	if p.paused {
+		p.lastUpdate = time.Time{}
+	}
 	p.paused = false
-	p.lastUpdate = time.Time{}
 }
 func (p *streamPlayer) Pause()        { p.paused = true }
 func (p *streamPlayer) Playing() bool { return !p.paused && !p.closed && p.Err() == nil }
@@ -223,15 +231,23 @@ func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance b
 	advancing := p.hasPos && pos != p.lastPos
 	p.lastPos, p.hasPos = pos, true
 	playing := ready && (advancing || !buffering && !mustAdvance)
+	timeout, stall := noPictureFor, errNoPicture
+	if p.room && ready && !p.engine.Muted() {
+		// MF's audio clock can advance while it presents the same texture.
+		pictures := p.engine.PictureCount()
+		playing = pictures != p.lastPictures
+		p.lastPictures = pictures
+		timeout, stall = livePictureTimeout, errLivePictureStalled
+	}
 	if p.paused || now.Sub(p.lastUpdate) > time.Second || playing {
 		p.waitFrom = now
-		if errors.Is(p.err, errNoPicture) && playing {
+		if (p.err == errNoPicture || p.err == errLivePictureStalled) && playing {
 			p.err = nil
 		}
 	}
 	p.lastUpdate = now
-	if p.err == nil && now.Sub(p.waitFrom) > noPictureFor {
-		p.err = errNoPicture
+	if p.err == nil && now.Sub(p.waitFrom) >= timeout {
+		p.err = stall
 	}
 }
 
@@ -257,8 +273,12 @@ func video(c *ui.Context, p videoPlayer) ui.Element {
 	if s, ok := p.(*streamPlayer); ok {
 		if s.engine != nil {
 			s.syncEngine()
-			s.watch(time.Now())
-			return ui.Video(c, s.engine)
+			element := ui.Video(c, s.engine)
+			s.watch(c.Now())
+			if s.room && !s.paused {
+				c.After(500 * time.Millisecond) // MF can stop waking the window on a stall.
+			}
+			return element
 		}
 		s.update()
 		if s.Playing() || s.live.Seeking() {

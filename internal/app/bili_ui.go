@@ -32,9 +32,6 @@ func biliPageInset(winW float32) float32 {
 // live.bilibili.com live room).
 func (a *app) biliView(c *ui.Context) {
 	b := a.ensureBili()
-	if b.img != nil {
-		defer b.img.sweep()
-	}
 	a.biliEnsureActiveLoaded()
 
 	_, winH := c.Size()

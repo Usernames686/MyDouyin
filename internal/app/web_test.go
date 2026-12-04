@@ -15,6 +15,7 @@ import (
 )
 
 func TestWebIdleKeepsPageInUse(t *testing.T) {
+	t.Parallel()
 	for _, held := range []string{"script", "login", "layout", "stale timer", "comments"} {
 		t.Run(held, func(t *testing.T) {
 			a := &app{}
@@ -62,6 +63,7 @@ func TestClosedLoginPanelDoesNotRenewWebIdle(t *testing.T) {
 }
 
 func TestClosedWebCannotReopen(t *testing.T) {
+	t.Parallel()
 	w := &web{closed: true}
 	if err := w.open("https://www.douyin.com/"); err == nil {
 		t.Fatal("closed window reopened a page")
@@ -73,6 +75,7 @@ func TestClosedWebCannotReopen(t *testing.T) {
 }
 
 func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
+	t.Parallel()
 	var told []string
 	a := &app{signedIn: true, posted: make(chan func(), 16)}
 	a.web.a = a
@@ -129,6 +132,7 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 }
 
 func TestSignPageStateResetOnDestroy(t *testing.T) {
+	t.Parallel()
 	a := &app{}
 	w := &a.web
 	w.a, w.signOnly = a, true
@@ -139,12 +143,14 @@ func TestSignPageStateResetOnDestroy(t *testing.T) {
 }
 
 func TestFullPageCheckRejectsSignPage(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(fullPageCheckJS, `if (window.__mdSignPage) return "wait"`) {
 		t.Fatalf("fullPageCheckJS must wait while signPage is still mounted: %s", fullPageCheckJS)
 	}
 }
 
 func TestResolveStartupLogin(t *testing.T) {
+	t.Parallel()
 	signedCookies := []dy.Cookie{{Name: "sessionid", Value: "abc"}}
 
 	t.Run("http valid skips page check", func(t *testing.T) {
@@ -215,6 +221,7 @@ func TestResolveStartupLogin(t *testing.T) {
 // WebKit's store, as WebKit 26 answers at a cold start: no cookies until one
 // is written; and as it answers when its network process restarts: none, ever.
 func TestWholeReadDoesNotTakeAnEmptyAnswerForTheStore(t *testing.T) {
+	t.Parallel()
 	jar := []mygo.Cookie{{Name: "sessionid", Value: "abc", Domain: ".douyin.com", Path: "/"}}
 	for _, tc := range []struct {
 		name    string
@@ -251,6 +258,7 @@ func sessionValue(cs []mygo.Cookie) string {
 }
 
 func TestLoginLostKeepsLoginUnlessInvalid(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		check        loginCheck
@@ -355,6 +363,7 @@ func TestLoginPanelOffersWebLoginOnceQRLoaded(t *testing.T) {
 }
 
 func TestLoginJSDetectsSecondVerifyWithoutHookingNatives(t *testing.T) {
+	t.Parallel()
 	for _, want := range []string{
 		`#uc-second-verify *`,
 		`second_verify_mask`,
@@ -380,6 +389,7 @@ func TestLoginJSDetectsSecondVerifyWithoutHookingNatives(t *testing.T) {
 }
 
 func TestPageDoesNotReopenAfterCancel(t *testing.T) {
+	t.Parallel()
 	a := &app{posted: make(chan func(), 4)}
 	a.web.a = a
 	ctx, cancel := context.WithCancel(context.Background())

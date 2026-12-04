@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -772,50 +773,26 @@ func unwrapAudioTimestamps(samps []tsAudioSample, videoRef int64) {
 // splitAnnexBNALUs splits an Annex-B byte stream into individual NAL units
 // (without start codes).
 func splitAnnexBNALUs(data []byte) [][]byte {
-	var nals [][]byte
-	n := len(data)
-	i := 0
-	// Find first start code.
-	for i+2 < n {
-		if data[i] == 0x00 && data[i+1] == 0x00 {
-			if data[i+2] == 0x01 {
-				i += 3
-				break
-			}
-			if i+3 < n && data[i+2] == 0x00 && data[i+3] == 0x01 {
-				i += 4
-				break
-			}
-		}
-		i++
-	}
-	if i >= n {
+	startCode := annexBStartCode[1:]
+	first := bytes.Index(data, startCode)
+	if first < 0 {
 		return nil
 	}
-	nalStart := i
-	for i+2 < n {
-		if data[i] == 0x00 && data[i+1] == 0x00 {
-			if data[i+2] == 0x01 {
-				if i > nalStart {
-					nals = append(nals, data[nalStart:i])
-				}
-				i += 3
-				nalStart = i
-				continue
-			}
-			if i+3 < n && data[i+2] == 0x00 && data[i+3] == 0x01 {
-				if i > nalStart {
-					nals = append(nals, data[nalStart:i])
-				}
-				i += 4
-				nalStart = i
-				continue
-			}
+	data = data[first+len(startCode):]
+	var nals [][]byte
+	for len(data) > 0 {
+		next := bytes.Index(data, startCode)
+		if next < 0 {
+			return append(nals, data)
 		}
-		i++
-	}
-	if nalStart < n {
-		nals = append(nals, data[nalStart:n])
+		end := next
+		if end > 0 && data[end-1] == 0 {
+			end-- // four-byte start code
+		}
+		if end > 0 {
+			nals = append(nals, data[:end])
+		}
+		data = data[next+len(startCode):]
 	}
 	return nals
 }
@@ -1768,20 +1745,71 @@ func (route *proxyRoute) rewriteM3U8ToFMP4(body string, base *url.URL, proxyAddr
 	return out.String()
 }
 
-// maybePrepareHEVCFMP4 probes the first TS segment of an HLS media playlist
-// (best-effort, fast 3s timeout, 128 KiB range read). If HEVC-in-TS is
-// detected, it stores the tsFMP4Plan on route and returns the rewritten fMP4
-// playlist. Otherwise it falls back to normal rewriteM3U8.
+var hlsVariantCodecs = regexp.MustCompile(`(?:^|,)CODECS="([^"]+)"`)
+
+func (route *proxyRoute) rememberAVCVariants(playlist string, base *url.URL) {
+	variants := make(map[string]bool)
+	pending, avc := false, false
+	for line := range strings.Lines(playlist) {
+		line = strings.TrimSpace(line)
+		if attrs, ok := strings.CutPrefix(line, "#EXT-X-STREAM-INF:"); ok {
+			pending, avc = true, false
+			if codecs := hlsVariantCodecs.FindStringSubmatch(attrs); codecs != nil {
+				avc = strings.HasPrefix(codecs[1], "avc1.") || strings.Contains(codecs[1], ",avc1.")
+				avc = avc && !strings.Contains(codecs[1], "hvc1") && !strings.Contains(codecs[1], "hev1")
+			}
+		} else if pending && line != "" && !strings.HasPrefix(line, "#") {
+			pending = false
+			if ref, err := url.Parse(line); err == nil {
+				key := base.ResolveReference(ref).String()
+				if previous, ok := variants[key]; ok {
+					avc = avc && previous
+				}
+				variants[key] = avc
+			}
+		}
+	}
+	route.mu.Lock()
+	if route.avcVariants == nil {
+		route.avcVariants = variants
+	} else {
+		for variant, avc := range variants {
+			route.avcVariants[variant] = avc
+		}
+	}
+	route.mu.Unlock()
+}
+
+// rewritePlaylist probes the first segment when the HLS variant's codec is unknown.
 func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText string, base *url.URL, proxyAddr, token string) string {
 	if !enableHEVCToFMP4 || route.passthrough {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
-	// If this route already detected HEVC-in-TS (e.g. live playlist reload),
-	// reuse the existing plan without re-probing.
+	if strings.Contains(playlistText, "#EXT-X-STREAM-INF:") {
+		route.rememberAVCVariants(playlistText, base)
+		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
+	}
+	if !strings.Contains(playlistText, "#EXTINF:") || strings.Contains(playlistText, "#EXT-X-MAP:") {
+		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
+	}
+	key := base.String()
+	// A discontinuity can change codecs. Do not reuse or store a negative
+	// probe across a discontinuity or while one is in the live window.
+	var generation string
+	if _, tail, ok := strings.Cut(playlistText, "#EXT-X-DISCONTINUITY-SEQUENCE:"); ok {
+		generation, _, _ = strings.Cut(tail, "\n")
+		generation = strings.TrimSpace(generation)
+	}
+	cacheable := !strings.Contains(playlistText, "#EXT-X-DISCONTINUITY\n") && !strings.Contains(playlistText, "#EXT-X-DISCONTINUITY\r")
 	route.mu.Lock()
 	existing := route.hevcRemux
+	avc := route.avcVariants[key]
+	previous, probed := route.avcProbeGeneration[key]
 	route.mu.Unlock()
-	if existing != nil && strings.Contains(playlistText, "#EXTINF:") && !strings.Contains(playlistText, "#EXT-X-MAP:") {
+	if avc || (cacheable && probed && previous == generation) {
+		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
+	}
+	if existing != nil {
 		return route.rewriteM3U8ToFMP4(playlistText, base, proxyAddr, token)
 	}
 
@@ -1818,10 +1846,28 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 
 	plan, hasHEVC, err := probeTSHasHEVC(head)
 	if err != nil || !hasHEVC || plan == nil {
+		if err == nil && !hasHEVC && cacheable {
+			// An incomplete probe can also return !hasHEVC. Require a complete
+			// PMT identifying AVC before treating it as a negative result.
+			var otherVideo bool
+			_, foundAVC := tsStreams(head[findTSSync(head):], func(streamType byte) bool {
+				otherVideo = otherVideo || (streamType != tsStreamAVC && isVideoStreamType(streamType))
+				return streamType == tsStreamAVC
+			})
+			if foundAVC && !otherVideo {
+				route.mu.Lock()
+				if route.avcProbeGeneration == nil {
+					route.avcProbeGeneration = make(map[string]string)
+				}
+				route.avcProbeGeneration[key] = generation
+				route.mu.Unlock()
+			}
+		}
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
 
 	route.mu.Lock()
+	delete(route.avcProbeGeneration, key)
 	route.hevcRemux = plan
 	route.mu.Unlock()
 	return route.rewriteM3U8ToFMP4(playlistText, base, proxyAddr, token)

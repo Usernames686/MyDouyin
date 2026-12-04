@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -103,7 +104,8 @@ type hgPlayer struct {
 	loadGen       int
 	errInfo       hg.ErrorInfo
 	autoRetried   bool
-	nextRendition int // zero after the last encode; mirrors share an encode
+	nextRendition int  // zero after the last encode; mirrors share an encode
+	readerRetry   *int // candidate to reopen if Media Engine reports a codec error
 
 	paused     bool
 	resume     time.Duration
@@ -221,6 +223,15 @@ type hgCandidate struct {
 	url           string
 	dash          *media.DASHSource
 	nextRendition int
+}
+
+type hgPlaybackStart struct {
+	candidate      int
+	mediaEngineErr error // retry this candidate with Source Reader
+}
+
+func hgSourceReaderError(code uint32) bool {
+	return runtime.GOOS == "windows" && (code == 0xc00d5212 || code == 0xc00d36b4)
 }
 
 func hgCandidates(pb hg.Playback, quality string, key []byte) []hgCandidate {
@@ -734,7 +745,7 @@ func (a *app) hgPlayEpisode(idx int) {
 	}
 	a.ensureEmojis()
 
-	a.hgLoadEpisodeStream(hp, ep, cachedPB, warm, warmURL, resume, 0)
+	a.hgLoadEpisodeStream(hp, ep, cachedPB, warm, warmURL, resume, hgPlaybackStart{})
 	a.hgLoadCommentFeed(hp.epComments, false)
 	if hp.drawerOpen && hp.drawerTab == hgDrawerTabComments && hp.commentTab == hgCommentTabSeries {
 		a.hgEnsureActiveComments(hp)
@@ -766,7 +777,7 @@ func (a *app) hgRetryPlayback() {
 	hp.errInfo = hg.ErrorInfo{}
 	hp.autoRetried = false
 	hp.finished = false
-	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", pos, 0)
+	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", pos, hgPlaybackStart{})
 }
 
 func (a *app) hgSetQuality(q string) {
@@ -804,7 +815,7 @@ func (a *app) hgSetQuality(q string) {
 	hp.releasePlayer()
 	hp.errInfo = hg.ErrorInfo{}
 	hp.autoRetried = false
-	a.hgLoadEpisodeStream(hp, ep, cachedPB, nil, "", pos, 0)
+	a.hgLoadEpisodeStream(hp, ep, cachedPB, nil, "", pos, hgPlaybackStart{})
 }
 
 func (a *app) hgPlayerSwitchSeason(sn hg.Season) {
@@ -932,7 +943,7 @@ func (a *app) openHGStreamFromWarm(ctx context.Context, warm *media.WarmVideo, n
 	return pl, nil
 }
 
-func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Playback, warm *media.WarmVideo, warmURL string, resume time.Duration, first int) {
+func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Playback, warm *media.WarmVideo, warmURL string, resume time.Duration, start hgPlaybackStart) {
 	h := a.hg
 	if h == nil || h.svc == nil || hp == nil {
 		warm.Close()
@@ -952,6 +963,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	svc := h.svc
 	quality := hp.quality
 	native := a.win != nil && media.NativeAvailable
+	readerFirst := a.hgSourceReader
 	customOpen := a.openHGStream != nil
 	openFn := a.openHGStream
 	if openFn == nil {
@@ -961,7 +973,11 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	go func() {
 		defer warm.Close()
 		var nextRendition int
-		openFromPlayback := func(pb hg.Playback) (players, error) {
+		var readerRetry *int
+		// readerNeeded: Source Reader played an encode Media Engine rejected.
+		// engineBack: Media Engine played one Source Reader could not open.
+		var readerNeeded, engineBack bool
+		openFromPlayback := func(pb hg.Playback, start hgPlaybackStart) (players, error) {
 			var key []byte
 			if pb.Protected {
 				var err error
@@ -971,11 +987,11 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				}
 			}
 			candidates := hgCandidates(pb, quality, key)
-			if first >= len(candidates) {
+			if start.candidate >= len(candidates) {
 				return players{}, errors.New("hg: 没有可用的播放流地址")
 			}
 			var lastErr error
-			for i := first; i < len(candidates); i++ {
+			for i := start.candidate; i < len(candidates); i++ {
 				cand := candidates[i]
 				u := cand.url
 				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash}
@@ -985,34 +1001,66 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				if err := ctx.Err(); err != nil {
 					return players{}, err
 				}
-				attemptCtx := ctx
-				var attemptCancel context.CancelFunc
-				if i < len(candidates)-1 {
-					attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
-				}
 				var (
-					pl  players
-					err error
+					pl                     players
+					err                    error
+					readerTried, viaReader bool
 				)
-				if cand.dash == nil && warm != nil && !customOpen && warmURL == u {
-					w := warm
-					warm = nil
-					pl, err = a.openHGStreamFromWarm(attemptCtx, w, native)
-					if err != nil {
-						w.Close()
+				openReader := func() {
+					readerTried = true
+					ro := opts
+					ro.SourceReader = true
+					var readerErr error
+					pl, readerErr = openFn(ctx, u, ro, native)
+					if viaReader = readerErr == nil; !viaReader {
+						log.Printf("hongguo: Source Reader could not open stream %d: %v", i, readerErr)
 					}
 				}
-				if pl.vp == nil {
-					pl, err = openFn(attemptCtx, u, opts, native)
+				if i == start.candidate {
+					err = start.mediaEngineErr // Media Engine already rejected this encode
 				}
-				if attemptCancel != nil {
-					attemptCancel()
+				if readerFirst && err == nil {
+					openReader() // on failure, Media Engine may play it after all
 				}
-				if err == nil {
+				if !viaReader && err == nil {
+					attemptCtx := ctx
+					var attemptCancel context.CancelFunc
+					if i < len(candidates)-1 {
+						attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
+					}
+					if cand.dash == nil && warm != nil && !customOpen && warmURL == u {
+						w := warm
+						warm = nil
+						pl, err = a.openHGStreamFromWarm(attemptCtx, w, native)
+						if err != nil {
+							w.Close()
+						}
+					}
+					if pl.vp == nil && !hgSourceReaderError(hg.ClassifyError(err).Code) {
+						pl, err = openFn(attemptCtx, u, opts, native)
+					}
+					if attemptCancel != nil {
+						attemptCancel()
+					}
+					engineBack = engineBack || err == nil && readerTried
+				}
+				rejected := !viaReader && hgSourceReaderError(hg.ClassifyError(err).Code)
+				if rejected && !readerTried {
+					log.Printf("hongguo: Media Engine rejected stream %d (%v), opening it with Source Reader", i, err)
+					openReader()
+					readerNeeded = readerNeeded || viaReader
+				}
+				if viaReader || err == nil {
 					if cand.nextRendition < len(candidates) {
 						nextRendition = cand.nextRendition
 					}
+					if runtime.GOOS == "windows" && !viaReader {
+						readerRetry = new(i)
+					}
 					return pl, nil
+				}
+				if rejected {
+					i = cand.nextRendition - 1 // neither decoder plays this encode; its mirrors share it
 				}
 				lastErr = err
 				if ctx.Err() != nil {
@@ -1033,19 +1081,19 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			pl  players
 			err error
 		)
-		if cachedPB != nil && (first > 0 || !hg.IsExpired(*cachedPB, time.Now())) {
+		if cachedPB != nil && (start.candidate > 0 || start.mediaEngineErr != nil || !hg.IsExpired(*cachedPB, time.Now())) {
 			pb = *cachedPB
 		} else {
 			pb, err = resolveFresh()
 		}
 		if err == nil {
-			pl, err = openFromPlayback(pb)
+			pl, err = openFromPlayback(pb, start)
 			// If opening every candidate failed (e.g. cached or signed URL expired),
 			// do one fresh ResolvePlayback retry before surfacing the error.
-			if err != nil && first == 0 && ctx.Err() == nil {
+			if err != nil && start.candidate == 0 && start.mediaEngineErr == nil && ctx.Err() == nil && !hgSourceReaderError(hg.ClassifyError(err).Code) {
 				if freshPB, ferr := resolveFresh(); ferr == nil {
 					pb = freshPB
-					pl, err = openFromPlayback(pb)
+					pl, err = openFromPlayback(pb, start)
 				} else {
 					err = ferr
 				}
@@ -1053,6 +1101,15 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		}
 
 		a.post(func() {
+			// Media Engine rejects the same HEVC every time on a computer: once
+			// Source Reader played what it rejected, skip it and its prewarm.
+			if readerNeeded && !a.hgSourceReader {
+				a.hgSourceReader = true
+				log.Printf("hongguo: Media Engine rejects HEVC here; episodes open with Source Reader from now on")
+			} else if engineBack && a.hgSourceReader {
+				a.hgSourceReader = false
+				log.Printf("hongguo: Media Engine played what Source Reader could not; episodes try Media Engine first again")
+			}
 			if a.hg != h || h.player != hp || hp.loadGen != gen || ctx.Err() != nil {
 				pl.close()
 				cancel()
@@ -1061,7 +1118,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			hp.loading = false
 			hp.cancel = nil
 			cancel()
-			hp.pb, hp.nextRendition = pb, nextRendition
+			hp.pb, hp.nextRendition, hp.readerRetry = pb, nextRendition, readerRetry
 			if err != nil {
 				pl.close()
 				log.Printf("hongguo: play %s: %v", hp.series.ID, err)
@@ -1092,6 +1149,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					ep.Duration = dur
 				}
 				_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
+				h.trackRev++
 				hp.savedAt = time.Now()
 				a.hgRecordWatch(hp.series, ep, startPos, dur)
 			}
@@ -1121,7 +1179,7 @@ func (a *app) hgEnsurePlayerResumed() {
 	if resume <= 0 {
 		resume = h.savedPosition(hp.series.ID, ep)
 	}
-	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", resume, 0)
+	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", resume, hgPlaybackStart{})
 	if !a.dmOff && !hp.dmLoaded && !hp.dmLoading {
 		a.hgLoadDanmaku(hp, ep, 0, "")
 	}
@@ -1153,6 +1211,7 @@ func (a *app) hgCheckpoint(force bool) {
 	hp.resume = pos
 	hp.savedAt = now
 	_ = h.hist.RecordProgressAsync(hp.series, ep, pos)
+	h.trackRev++
 	a.hgRecordWatch(hp.series, ep, pos, dur)
 	a.hgSyncProgress(hp.series, ep, pos, dur, force)
 }
@@ -1179,6 +1238,7 @@ func (a *app) hgReleasePlayer() {
 		hp.dmGen++
 		a.hg.player = nil
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 }
@@ -1194,7 +1254,7 @@ func (a *app) hgTogglePlay() {
 	if hp.finished {
 		// Replay current episode from start when user clicks play after ending.
 		hp.finished = false
-		hp.jump(0)
+		a.hgSeek(hp, 0)
 		hp.paused = false
 		hp.playMedia(a.loudness(), a.muted)
 		return
@@ -1263,7 +1323,7 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 	hp.prefetchBusy = true
 	hp.prefetchEpID = ep.ID
 	gen, epID, svc, quality := hp.prefetchGen, ep.ID, h.svc, hp.quality
-	prewarm := a.win != nil && a.openHGStream == nil
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
 		pb, err := svc.ResolvePlayback(ctx, epID)
@@ -1298,34 +1358,27 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 // and EOF auto-next.
 func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 	h := a.hg
-	if h == nil || hp == nil || hp.pl.vp == nil {
+	if h == nil || hp == nil || hp.pl.vp == nil || hp.finished {
 		return
 	}
-	if hp.seeking {
-		if hp.isSeeking() {
-			return
-		}
-		hp.seeking = false
-		hp.lastAt = at
-		return
-	}
-	if hp.finished {
-		return
-	}
-	// Media Foundation may reject the format after OpenURL succeeded. A different
-	// encode can still play; a second URL for the rejected encode cannot help.
+	// Media Engine can report a codec failure after opening the URL. Retry
+	// that encoding with Source Reader before trying a different rendition.
 	if perr := hp.pl.vp.Err(); !hp.loading && perr != nil && !errors.Is(perr, io.EOF) {
 		info := hg.ClassifyError(perr)
 		var cached *hg.Playback
-		first := hp.nextRendition
+		var start hgPlaybackStart
 		switch {
-		case info.Code == 0xc00d36b4 && first > 0: // MF_E_INVALIDMEDIATYPE
+		case hgSourceReaderError(info.Code) && hp.readerRetry != nil:
 			pb := hp.pb
 			cached = &pb
+			start = hgPlaybackStart{candidate: *hp.readerRetry, mediaEngineErr: perr}
+			hp.readerRetry = nil
+		case info.Code == 0xc00d36b4 && hp.nextRendition > 0: // MF_E_INVALIDMEDIATYPE
+			pb := hp.pb
+			cached, start.candidate = &pb, hp.nextRendition
 			hp.nextRendition = 0
 		case !hp.autoRetried && info.Kind == hg.ErrKindNetwork:
 			hp.autoRetried = true
-			first = 0
 		default:
 			return
 		}
@@ -1344,8 +1397,16 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 			hp.releasePlayer()
 			hp.errInfo = hg.ErrorInfo{}
 			hp.finished = false
-			a.hgLoadEpisodeStream(hp, ep, cached, nil, "", pos, first)
+			a.hgLoadEpisodeStream(hp, ep, cached, nil, "", pos, start)
 		})
+		return
+	}
+	if hp.seeking {
+		if hp.isSeeking() {
+			return
+		}
+		hp.seeking = false
+		hp.lastAt = at
 		return
 	}
 	if hp.paused {
@@ -1357,6 +1418,7 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 		hp.finished = true
 		if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
 			h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
+			h.trackRev++
 		}
 		if hp.epIdx+1 < len(hp.episodes) {
 			nextIdx := hp.epIdx + 1
@@ -1584,6 +1646,9 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		if !a.clear {
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				if hp.seeking && hp.isSeeking() {
+					return nil, seekPollEvery
+				}
 				if overBar || hp.hud.overlayHovered { // the bar and the controls over the comments take the pointer
 					pt = dmPointer{}
 				}
@@ -1923,6 +1988,7 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 	if hp.dragging {
 		pointer = hp.dragAt
 	}
+	accent := pal.accent
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		f := f
 		if hp.pl.vp != nil && !hp.dragging && dur > 0 { // the clock as it paints, gliding without building the view
@@ -1941,7 +2007,7 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 		if hot && !hp.dragging && pointer > f {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * pointer, H: h}, ui.RGBA(255, 255, 255, 0.5), h/2)
 		}
-		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, pal.accent, h/2)
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, accent, h/2)
 		if hot {
 			const k = 13
 			p.Fill(ui.Rect{X: r.X + r.W*f - k/2, Y: y + h/2 - k/2, W: k, H: k}, white, k/2)
@@ -2057,12 +2123,13 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 		if sl.Changed() {
 			a.setVolume(v, false)
 		}
+		accent := pal.accent
 		sl.Draw(func(p *ui.Painter, r ui.Rect) {
 			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
 			x := r.X + (r.W-track)/2
 			y := foot - (foot-top)*float32(v)
 			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, pal.accent, track/2)
+			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
 			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
 		m := iconButton(c.Key("hg-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)

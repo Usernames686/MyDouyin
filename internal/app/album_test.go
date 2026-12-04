@@ -148,6 +148,7 @@ func run(a *app, tt *ui.Tester, d time.Duration) {
 // A 图文 post plays its pictures one after another with its music under
 // them, looping to the first; a pause holds both.
 func TestAlbumSlideshow(t *testing.T) {
+	t.Parallel()
 	a, tt, fm := newAlbumApp(t, albumVideo("p", 3, "https://x.test/m.mp3"))
 	s := a.cur().list[0]
 	if fm.url != "https://x.test/m.mp3" || fm.start != time.Second || fm.end != 9*time.Second || !fm.Playing() || fm.muted {
@@ -177,6 +178,7 @@ func TestAlbumSlideshow(t *testing.T) {
 // The presses beside the picture, ← → A D and a sideways swipe go through
 // the pictures, each its dwell anew; up and down go through the list.
 func TestAlbumNavigation(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 4, ""), albumVideo("q", 2, ""))
 	s := a.cur().list[0]
 	at := func(want int, how string) {
@@ -246,6 +248,7 @@ func pressProgress(t *testing.T, tt *ui.Tester, frac, frac2 float32) {
 // Up to 20 pictures have a bar each, which a press goes to; more have one
 // line, which a drag goes along, and the count.
 func TestAlbumProgress(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 5, ""))
 	s := a.cur().list[0]
 	tt.Move(500, 300)
@@ -266,6 +269,7 @@ func TestAlbumProgress(t *testing.T) {
 // With 连播 the last picture's dwell goes to the next video, the post's
 // music closed with it.
 func TestAlbumAutoNext(t *testing.T) {
+	t.Parallel()
 	a, tt, fm := newAlbumApp(t, albumVideo("p", 2, "https://x.test/m.mp3"), albumVideo("q", 2, ""))
 	a.autoNext = true
 	run(a, tt, 2*albumDwell+500*time.Millisecond)
@@ -277,6 +281,7 @@ func TestAlbumAutoNext(t *testing.T) {
 // A silent post plays as long and is as watched: its comments fetched a
 // second in, Douyin told of it as a 图文 post two seconds in.
 func TestAlbumSilentWatched(t *testing.T) {
+	t.Parallel()
 	a, tt, fm := newAlbumApp(t, albumVideo("p", 3, ""))
 	s := a.cur().list[0]
 	if s.music != nil || fm.url != "" {
@@ -295,6 +300,7 @@ func TestAlbumSilentWatched(t *testing.T) {
 // The pictures keep a cache of their own, the one shown and those around it
 // at most, which leaves the covers' alone.
 func TestAlbumPhotoCache(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 12, ""))
 	s := a.cur().list[0]
 	cover := "https://x.test/cover.jpeg"
@@ -321,6 +327,7 @@ func TestAlbumPhotoCache(t *testing.T) {
 
 // A WebP that does not decode shows its JPEG.
 func TestAlbumWebPFallsBackToJPEG(t *testing.T) {
+	t.Parallel()
 	v := albumVideo("p", 2, "")
 	v.Album.Photos[1].URL = "https://x.test/broken/1.webp"
 	v.Album.Photos[1].FallbackURL = "https://x.test/broken/1.jpeg"
@@ -336,6 +343,7 @@ func TestAlbumWebPFallsBackToJPEG(t *testing.T) {
 // A post from the disk cache is read again before it opens, and one whose
 // picture shown fails (its signed address expired) is read again then.
 func TestAlbumRefreshesExpiredAddresses(t *testing.T) {
+	t.Parallel()
 	detail := func(id string) string {
 		img := `{"width":900,"height":1200,"url_list":["https://x.test/fresh/` + id + `.webp","https://x.test/fresh/` + id + `.jpeg"]}`
 		return `{"status_code":0,"aweme_detail":{"aweme_id":"` + id + `","aweme_type":68,"images":[` + img + `,` + img + `]}}`
@@ -364,6 +372,7 @@ func TestAlbumRefreshesExpiredAddresses(t *testing.T) {
 // Cards say 图文 · n where a video's say its length, 精选's big card shows
 // the cover and opens nothing.
 func TestAlbumCards(t *testing.T) {
+	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
 	a.picks.list = []*slot{{v: albumVideo("p", 9, "https://x.test/m.mp3")}, {v: albumVideo("q", 1, "")}, {v: dy.Video{ID: "v", Duration: 15 * time.Second}}}
 	a.picks.done = true
@@ -387,6 +396,7 @@ func TestAlbumCards(t *testing.T) {
 // Before the next item, a 图文 post's first picture loads; a video's stream
 // warms as before, which a window does.
 func TestPreloadNextAlbum(t *testing.T) {
+	t.Parallel()
 	c, _ := albumServer(t, nil)
 	cur := &slot{v: dy.Video{ID: "v"}}
 	ready(t, cur)
@@ -414,10 +424,11 @@ func keysOf(m map[string]*picture) []string {
 
 // 小窗 shows the picture shown, and goes on to the next as the main window does.
 func TestPipShowsAlbum(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 3, ""))
 	s := a.cur().list[0]
 	a.pipOn = true
-	pip := ui.NewTester(a.pipView, 320, 180)
+	pip := newPipTester(a, 320, 180)
 	a.now = pip.Now
 	s.clock.since = pip.Now() // its clock now pip's
 	pip.Frame()
@@ -433,6 +444,7 @@ func TestPipShowsAlbum(t *testing.T) {
 
 // A 图文 post's link is its /note/ page.
 func TestAlbumLink(t *testing.T) {
+	t.Parallel()
 	if u := videoURL(albumVideo("7", 2, "")); u != "https://www.douyin.com/note/7" {
 		t.Fatal(u)
 	}
@@ -484,6 +496,7 @@ func TestSaveAlbumPhotos(t *testing.T) {
 // Hovering the album nav buttons pins the stage HUD; 查看原图 pauses and opens
 // the viewer at photoEdge with photo labels instead of comment labels.
 func TestAlbumNavPinsHUDAndPhotoViewer(t *testing.T) {
+	t.Parallel()
 	a, tt, fm := newAlbumApp(t, albumVideo("p", 3, "https://x.test/m.mp3"))
 	tt.Move(500, 300)
 	tt.Frame()
@@ -515,6 +528,7 @@ func TestAlbumNavPinsHUDAndPhotoViewer(t *testing.T) {
 
 // 收藏 tells Douyin it is a 图文 post (aweme_type 68).
 func TestCollectAlbum(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 2, ""))
 	var kinds []int
 	a.setSaved = func(v dy.Video, _ bool) error { kinds = append(kinds, v.AwemeType); return nil }
@@ -529,6 +543,7 @@ func TestCollectAlbum(t *testing.T) {
 // were; back, both go on; another root lets the music go. The computer stays
 // awake while it plays, not while it is paused.
 func TestAlbumLifecycle(t *testing.T) {
+	t.Parallel()
 	a, tt, fm := newAlbumApp(t, albumVideo("p", 3, "https://x.test/m.mp3"))
 	held := 0
 	a.keepAwake = func(string, bool) func() { held++; return func() { held-- } }
@@ -566,6 +581,7 @@ func TestAlbumLifecycle(t *testing.T) {
 
 // B and the speed keys say why they do nothing on a 图文 post.
 func TestAlbumKeysSayWhy(t *testing.T) {
+	t.Parallel()
 	a, tt, _ := newAlbumApp(t, albumVideo("p", 2, ""))
 	for key, want := range map[ui.Key]string{ui.KeyB: "图文不支持弹幕", ui.KeyBracketRight: "图文不能调倍速"} {
 		dmOff, speed := a.dmOff, a.speed
@@ -630,7 +646,10 @@ func (o *clipOpener) open(ctx context.Context, url string, _ media.StreamOptions
 			}
 		}
 	}
-	if o.fail[url] {
+	o.mu.Lock()
+	fail := o.fail[url]
+	o.mu.Unlock()
+	if fail {
 		return players{}, fmt.Errorf("media: %s: 403", url)
 	}
 	dec := &redFrames{}
@@ -691,6 +710,7 @@ func showsClip(tt *ui.Tester, x, y int) bool {
 // before the next. A still picture opens no clip, and leaving the 实况 one
 // lets its clip go.
 func TestLivePhotoPlaysClip(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	v := liveAlbum("p", 4, "https://x.test/m.mp3", map[int]time.Duration{1: 5 * time.Second, 2: 30 * time.Second})
 	a, tt, fm := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, v)
@@ -713,7 +733,10 @@ func TestLivePhotoPlaysClip(t *testing.T) {
 		t.Fatalf("cut off at %v: picture %d", albumDwell, s.clock.idx)
 	}
 	run(a, tt, 5*time.Second-albumDwell)
-	waitFor(t, a, tt, func() bool { _, open := o.clips(); return len(open) == 1 })
+	waitFor(t, a, tt, func() bool {
+		all, open := o.clips()
+		return s.clock.idx == 2 && len(all) == 2 && len(open) == 1 && all[0].shut() && open[0] == all[1]
+	})
 	all, open = o.clips()
 	if s.clock.idx != 2 || len(all) != 2 || !all[0].shut() || open[0] != all[1] {
 		t.Fatalf("after 5 s: picture %d, %d clips, first let go %v", s.clock.idx, len(all), all[0].shut())
@@ -733,6 +756,7 @@ func TestLivePhotoPlaysClip(t *testing.T) {
 // A 实况 clip shorter than its picture's dwell plays once; then the
 // picture shows still, the clip paused, till the next picture (#59).
 func TestLivePhotoClipPlaysOnce(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 2 * time.Second}))
 	s := a.cur().list[0]
@@ -753,6 +777,7 @@ func TestLivePhotoClipPlaysOnce(t *testing.T) {
 // that took 2 s to open showed for 1.5 s (#69). One that never opens gives
 // way at maxLiveDwell.
 func TestLivePhotoWaitsForSlowClip(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{gate: make(chan struct{})}
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 3, "", map[int]time.Duration{0: 3 * time.Second, 1: 3 * time.Second}))
 	s := a.cur().list[0]
@@ -784,6 +809,7 @@ func TestLivePhotoWaitsForSlowClip(t *testing.T) {
 // paused, it plays once and the picture shows still again, the slideshow
 // still paused; playing, the picture waits for it to end before the next.
 func TestLivePhotoReplay(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "", map[int]time.Duration{0: 2 * time.Second}))
 	s := a.cur().list[0]
@@ -827,6 +853,7 @@ func TestLivePhotoReplay(t *testing.T) {
 // slideshow and the music together; playing again plays them together. 清屏
 // hides the badge.
 func TestLivePhotoPausesWithSlideshow(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	a, tt, fm := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 3 * time.Second}))
 	s := a.cur().list[0]
@@ -874,6 +901,7 @@ func TestLivePhotoPausesWithSlideshow(t *testing.T) {
 // 听抖音, the next item, a page over the post and another root each let the
 // clip go, none left open; coming back opens it again.
 func TestLivePhotoClipLetGo(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open },
 		liveAlbum("p", 2, "", map[int]time.Duration{0: 2 * time.Second}), albumVideo("q", 2, ""))
@@ -919,6 +947,7 @@ func TestLivePhotoClipLetGo(t *testing.T) {
 // Leaving a 实况 picture while its clip opens stops the open; one that opens
 // anyway after is let go at once.
 func TestLivePhotoOpenCancelled(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{gate: make(chan struct{})}
 	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 3, "", map[int]time.Duration{0: 2 * time.Second, 2: 2 * time.Second}))
 	waitFor(t, a, tt, func() bool { o.mu.Lock(); defer o.mu.Unlock(); return len(o.tries) == 1 })
@@ -944,6 +973,7 @@ func TestLivePhotoOpenCancelled(t *testing.T) {
 // A clip that does not open leaves its picture still, with no error over
 // it; the post is read again, and the fresh address opens.
 func TestLivePhotoClipFailsQuietly(t *testing.T) {
+	t.Parallel()
 	detail := func(id string) string {
 		still := fmt.Sprintf(`{"width":900,"height":1200,"url_list":["https://x.test/%s/1.webp","https://x.test/%s/1.jpeg"]}`, id, id)
 		live := strings.TrimSuffix(strings.ReplaceAll(still, "/1.", "/0."), "}") + `,"video":{"duration":2000,"play_addr":{"url_list":["https://x.test/fresh/0.mp4"]}}}`
@@ -964,7 +994,9 @@ func TestLivePhotoClipFailsQuietly(t *testing.T) {
 	if s.err != nil || tt.HasText("图片没载入") || !s.albumOpen() {
 		t.Fatalf("a failed clip: err %v, texts %q", s.err, tt.Texts())
 	}
+	o.mu.Lock()
 	o.fail["https://x.test/fresh/0.mp4"] = true // fails again: read once, then the picture stays
+	o.mu.Unlock()
 	tt.Key(0, ui.KeyRight)
 	tt.Key(0, ui.KeyLeft)
 	run(a, tt, time.Second)
@@ -972,13 +1004,17 @@ func TestLivePhotoClipFailsQuietly(t *testing.T) {
 		t.Fatalf("tried %q, want one more", o.tries)
 	}
 	o.mu.Unlock()
-	if s.err != nil || showsClip(tt, 400, 300) || a.photo(s.photos()[0]) == nil {
-		t.Fatalf("the picture did not stay: err %v", s.err)
+	waitFor(t, a, tt, func() bool {
+		return a.photo(s.photos()[0]) != nil && !showsClip(tt, 400, 300)
+	})
+	if s.err != nil || tt.HasText("图片没载入") {
+		t.Fatalf("the picture did not stay: err %v, texts %q", s.err, tt.Texts())
 	}
 }
 
 // Douyin's music volume turns the music down under the player's volume.
 func TestLivePhotoMusicVolume(t *testing.T) {
+	t.Parallel()
 	v := liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 2 * time.Second})
 	v.Album.MusicVolume = 50
 	o := &clipOpener{}
@@ -995,10 +1031,11 @@ func TestLivePhotoMusicVolume(t *testing.T) {
 
 // 小窗 shows a 实况 picture's clip once it opens, the picture till then.
 func TestPipShowsLivePhoto(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{gate: make(chan struct{})}
 	a, _, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "", map[int]time.Duration{0: 2 * time.Second}))
 	a.pipOn = true
-	pip := ui.NewTester(a.pipView, 320, 180)
+	pip := newPipTester(a, 320, 180)
 	pip.Frame()
 	if showsClip(pip, 160, 90) || pip.HasText("在主窗口里选一个视频播放") {
 		t.Fatal("小窗 shows a clip still opening")
@@ -1012,6 +1049,7 @@ func TestPipShowsLivePhoto(t *testing.T) {
 
 // Cards of a post with a 实况 picture say 实况.
 func TestLivePhotoCards(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		v    dy.Video
 		want string
@@ -1061,6 +1099,7 @@ func TestSaveLiveClip(t *testing.T) {
 // Auto-advancing onto or off a 实况 slide updates the badge and clip in the
 // same frame as the bottom counter instead of lagging by one timer tick.
 func TestLivePhotoSameFrameTransition(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{gate: make(chan struct{})}
 	defer close(o.gate)
 	v := liveAlbum("p", 3, "https://x.test/m.mp3", map[int]time.Duration{1: 4 * time.Second})
@@ -1175,6 +1214,7 @@ func (p *clipPreloader) isClosed(idx int) bool {
 // 1 once without opening a second decoder; advancing to slide 1 consumes that
 // WarmVideo and closes it once open completes.
 func TestLivePhotoPreloadsNextSlide(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		lives map[int]time.Duration
@@ -1228,6 +1268,7 @@ func TestLivePhotoPreloadsNextSlide(t *testing.T) {
 // Pausing, entering 听抖音, or leaving the album immediately cancels/closes
 // the preloaded WarmVideo.
 func TestLivePhotoPreloadCancelled(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	pl := newClipPreloader(t)
 	v := liveAlbum("p", 2, "", map[int]time.Duration{1: 3 * time.Second})
@@ -1282,6 +1323,7 @@ func TestLivePhotoPreloadCancelled(t *testing.T) {
 // On the last slide with autoNext enabled and a next post in feed, it does not
 // wrap-preload slide 0; with autoNext disabled, it wraps and preloads slide 0.
 func TestLivePhotoPreloadAutoNextLastSlide(t *testing.T) {
+	t.Parallel()
 	o := &clipOpener{}
 	pl := newClipPreloader(t)
 	v := liveAlbum("p", 2, "", map[int]time.Duration{0: 3 * time.Second})

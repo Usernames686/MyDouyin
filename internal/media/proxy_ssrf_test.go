@@ -13,6 +13,7 @@ import (
 )
 
 func TestStreamProxyRejectsUnsignedTargetSSRF(t *testing.T) {
+	t.Parallel()
 	var attackerHits atomic.Int32
 	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attackerHits.Add(1)
@@ -65,6 +66,7 @@ func TestStreamProxyRejectsUnsignedTargetSSRF(t *testing.T) {
 }
 
 func TestStreamProxyBlocksPrivateTargetFromPublicPlaylist(t *testing.T) {
+	t.Parallel()
 	var privateHits atomic.Int32
 	playlist := strings.Join([]string{
 		"#EXTM3U",
@@ -169,6 +171,7 @@ func TestStreamProxyBlocksPrivateTargetFromPublicPlaylist(t *testing.T) {
 }
 
 func TestStreamProxyScopesSensitiveHeadersToSourceHost(t *testing.T) {
+	t.Parallel()
 	playlist := strings.Join([]string{
 		"#EXTM3U",
 		"#EXT-X-VERSION:3",

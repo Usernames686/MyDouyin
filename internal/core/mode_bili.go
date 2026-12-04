@@ -22,7 +22,12 @@ import (
 func init() { constructors[ModeBili] = newBiliMode }
 
 // newBiliService builds MyBili's client; tests swap in a fake.
-var newBiliService = func(c bili.Config) bili.Service { return bili.New(c) }
+var newBiliService = func(c bili.Config) tvBiliService { return bili.New(c) }
+
+type tvBiliService interface {
+	bili.Service
+	DanmakuSegment(context.Context, int64, int) ([]bili.Danmaku, error)
+}
 
 // biliMode is MyBili: B站's feeds, videos, Bangumi and live rooms through
 // internal/bili, as the desktop's ensureBili configures it.
@@ -32,7 +37,7 @@ type biliMode struct {
 	cfg bili.Config
 
 	mu  sync.Mutex
-	svc bili.Service
+	svc tvBiliService
 	// refs maps an episode's Ref (a part's cid, a Bangumi episode's ep id)
 	// to the aid and cid the progress report and danmaku need.
 	refs       map[int64]biliRef
@@ -51,12 +56,12 @@ func newBiliMode(e *env) (adapter, error) {
 		refs:       map[int64]biliRef{},
 		details:    newAdaptCache[bili.VideoDetail](32),
 		seasons:    newAdaptCache[bili.PGCSeason](16),
-		danmaku:    newAdaptCache[[]bili.Danmaku](4),
+		danmaku:    newAdaptCache[[]bili.Danmaku](20),
 		lastReport: map[int64]time.Time{},
 	}, nil
 }
 
-func (b *biliMode) service() bili.Service {
+func (b *biliMode) service() tvBiliService {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.svc
@@ -975,18 +980,24 @@ func (b *biliMode) Danmaku(ctx context.Context, id string, ep, seg int) ([]Danma
 		}
 		cid, dur = d.Pages[ep].CID, d.Pages[ep].Duration
 	}
-	key := strconv.FormatInt(cid, 10)
-	all, ok := b.danmaku.get(key)
+	if seg < 0 || seg > int((1<<63-1)/adaptDanmakuSeg)-1 {
+		return nil, nil
+	}
+	from, to := time.Duration(seg)*adaptDanmakuSeg, time.Duration(seg+1)*adaptDanmakuSeg
+	if (dur <= 0 && seg > 0) || (dur > 0 && from >= dur) {
+		return nil, nil
+	}
+	key := strconv.FormatInt(cid, 10) + ":" + strconv.Itoa(seg)
+	items, ok := b.danmaku.get(key)
 	if !ok {
-		all, err = b.service().Danmaku(ctx, cid, dur)
+		items, err = b.service().DanmakuSegment(ctx, cid, seg+1)
 		if err != nil {
 			return nil, err
 		}
-		b.danmaku.put(key, all)
+		b.danmaku.put(key, items)
 	}
-	from, to := time.Duration(seg)*adaptDanmakuSeg, time.Duration(seg+1)*adaptDanmakuSeg
-	out := []DanmakuItem{}
-	for _, d := range all {
+	out := make([]DanmakuItem, 0, len(items))
+	for _, d := range items {
 		if d.At < from || d.At >= to || d.Text == "" {
 			continue
 		}

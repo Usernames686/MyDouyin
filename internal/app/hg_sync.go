@@ -3,13 +3,17 @@ package app
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
@@ -22,7 +26,40 @@ const (
 	hgCloudHistoryCap     = 2000
 )
 
-var hgQRPollInterval = 2 * time.Second
+const (
+	hgWebLoginDomain = "hongguoduanju.com"
+	hgWebLoginURL    = "https://" + hgWebLoginDomain + "/"
+
+	hgWebLoginScrollableDialog = `document.addEventListener("DOMContentLoaded", () => {
+	const style = document.createElement("style");
+	style.textContent = '[role="dialog"]{overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain}';
+	document.head.appendChild(style);
+});`
+)
+
+var (
+	hgQRPollInterval  = 2 * time.Second
+	hgWebPollInterval = 700 * time.Millisecond
+	hgSiteCookies     = func() ([]mygo.Cookie, error) { return siteCookies(hgWebLoginDomain) }
+	hgClearWebCookies = clearHongguoWebCookies
+)
+
+type hgLoginMode uint8
+
+const (
+	hgLoginQR hgLoginMode = iota
+	hgLoginWeb
+)
+
+type hgWebLoginPhase uint8
+
+const (
+	hgWebIdle hgWebLoginPhase = iota
+	hgWebPreparing
+	hgWebWaiting
+	hgWebVerifying
+	hgWebFailed
+)
 
 // hgAccountAPI is what MyHongguo needs from the signed-in account side;
 // *hg.AccountService implements it.
@@ -34,6 +71,7 @@ type hgAccountAPI interface {
 	QRGenerate(ctx context.Context) (hg.QRCode, error)
 	QRPoll(ctx context.Context, attemptID string) (hg.QRPollResult, error)
 	QRComplete(ctx context.Context, attemptID string) (hg.Account, error)
+	CompleteCookieLogin(ctx context.Context, cookies map[string]string) (hg.Account, error)
 	QRCancel(attemptID string)
 	AccountProfile(ctx context.Context) (hg.Account, error)
 	CloudHistory(ctx context.Context, bookType, offset, limit int) (hg.CloudHistoryPage, error)
@@ -55,6 +93,7 @@ type hgAuth struct {
 
 	loginOpen   bool
 	accountOpen bool
+	loginMode   hgLoginMode
 	qrID        string
 	qrBmp       *ui.Bitmap
 	qrStatus    hg.QRStatus
@@ -63,6 +102,14 @@ type hgAuth struct {
 	qrLoading   bool
 	qrGen       int
 	qrCancel    context.CancelFunc
+
+	webPhase  hgWebLoginPhase
+	webView   *mygo.WebView
+	webCancel context.CancelFunc
+	webGen    int
+	webStatus string
+	webErr    string
+	webDone   <-chan struct{} // next attempt waits for previous cookie work to finish
 
 	profileLoading bool
 	profileErr     string
@@ -81,6 +128,8 @@ type hgAuth struct {
 	resvLoading    bool
 	resvErr        string
 	reserveBusy    map[string]bool
+	trackRev       uint64
+	resRev         uint64
 
 	upBusy    bool
 	upPending []hg.CloudProgress
@@ -185,6 +234,7 @@ func (a *app) hgRefreshCloud() {
 				au.favErr = errText(err)
 				if err == nil {
 					au.favs, au.favLoaded = favs, true
+					au.trackRev++
 				}
 			})
 		}()
@@ -207,6 +257,7 @@ func (a *app) hgRefreshCloud() {
 				au.resvErr = errText(err)
 				if err == nil {
 					au.resvUpcoming, au.resvOnline, au.resvLoaded = upcoming, online, true
+					au.resRev++
 					a.hgApplyCloudOnlineReservations(h, online)
 				}
 			})
@@ -251,6 +302,7 @@ func hgReadCloudHistory(ctx context.Context, api hgAccountAPI) ([]hg.CloudProgre
 
 func (au *hgAuth) setCloudHistory(items []hg.CloudProgress) {
 	au.hist, au.histLoaded = items, true
+	au.trackRev++
 	au.histBy = make(map[string]hg.CloudProgress, len(items))
 	for _, p := range items {
 		au.histBy[p.Series.ID] = p
@@ -275,7 +327,20 @@ func (a *app) hgLogout() {
 		h.auth.upCancel()
 	}
 	err := h.auth.api.Logout()
+	previous := h.auth.webDone
 	h.auth = hgAuth{api: h.auth.api, checked: true, gen: h.auth.gen + 1}
+	if a.win != nil || previous != nil {
+		done := make(chan struct{})
+		h.auth.webDone = done
+		clearCookies := hgClearWebCookies
+		go func() {
+			defer close(done)
+			if previous != nil {
+				<-previous
+			}
+			_ = clearCookies()
+		}()
+	}
 	if err != nil {
 		a.toast = "红果账号退出时没能删除登录文件：" + err.Error()
 		return
@@ -554,6 +619,7 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 				au.histBy[p.Series.ID] = p
 				au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
 				au.hist = slices.Insert(au.hist, 0, p)
+				au.trackRev++
 			}
 			if len(au.upPending) > 0 {
 				next := au.upPending[0]
@@ -576,6 +642,7 @@ func (a *app) hgSyncFavorite(series hg.Series, add bool) {
 	before := au.favs
 	if !add {
 		au.favs = slices.DeleteFunc(slices.Clone(au.favs), func(f hg.CloudFavorite) bool { return f.Series.ID == series.ID })
+		au.trackRev++
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
@@ -589,10 +656,12 @@ func (a *app) hgSyncFavorite(series hg.Series, add bool) {
 				a.toast = "红果账号追剧没同步上：" + err.Error()
 				if !add {
 					au.favs = before
+					au.trackRev++
 				}
 				return
 			}
 			au.favs, au.favLoaded, au.favErr = favs, true, ""
+			au.trackRev++
 		})
 	}()
 }
@@ -630,6 +699,7 @@ func (a *app) hgReserve(series hg.Series) {
 				a.toast = "红果已接受预约请求，尚未在账号列表确认"
 			default:
 				au.resvUpcoming, au.resvLoaded = upcoming, true
+				au.resRev++
 				a.toast = onOff(hgCloudReservedIn(au, series.ID), "已预约「"+series.Title+"」", "红果已接受预约请求，尚未在账号列表确认")
 			}
 		})
@@ -658,23 +728,29 @@ func (a *app) hgStartQR() {
 	gen := au.qrGen
 	au.qrLoading, au.qrErr, au.qrBmp, au.qrStatus = true, "", nil, hg.QRWaiting
 	au.qrMsg = "正在生成登录二维码…"
-	live := func() bool { return a.hg == h && au.qrGen == gen && au.loginOpen }
+	interval := hgQRPollInterval
+	live := func() bool { return ctx.Err() == nil && a.hg == h && au.qrGen == gen && au.loginOpen }
 	go func() {
 		gctx, gcancel := context.WithTimeout(ctx, hgRequestTimeout)
 		qr, err := api.QRGenerate(gctx)
 		gcancel()
-		bmp := decodeQRBitmap(qr.ImageBytes, err)
-		a.post(func() {
-			if !live() {
-				if err == nil {
+		completed := false
+		if err == nil {
+			defer func() {
+				if !completed {
 					api.QRCancel(qr.AttemptID)
 				}
+			}()
+		}
+		bmp := decodeQRBitmap(qr.ImageBytes, err)
+		if err == nil && bmp == nil {
+			err = errors.New("二维码图片无法显示，请刷新")
+		}
+		a.post(func() {
+			if !live() {
 				return
 			}
 			au.qrLoading = false
-			if err == nil && bmp == nil {
-				err = errors.New("二维码图片无法显示，请刷新")
-			}
 			if err != nil {
 				au.qrErr, au.qrMsg = err.Error(), ""
 				return
@@ -684,12 +760,12 @@ func (a *app) hgStartQR() {
 		if err != nil {
 			return
 		}
-		tk := time.NewTicker(hgQRPollInterval)
+		tk := time.NewTicker(interval)
 		defer tk.Stop()
+		lastStatus := hg.QRWaiting
 		for {
 			select {
 			case <-ctx.Done():
-				api.QRCancel(qr.AttemptID)
 				return
 			case <-tk.C:
 			}
@@ -697,16 +773,20 @@ func (a *app) hgStartQR() {
 			res, perr := api.QRPoll(pctx, qr.AttemptID)
 			pcancel()
 			if ctx.Err() != nil {
-				api.QRCancel(qr.AttemptID)
 				return
 			}
 			if perr != nil && !errors.Is(perr, hg.ErrQRAttemptGone) {
 				continue
 			}
+			if perr == nil && res.Status == lastStatus && (res.Status == hg.QRWaiting || res.Status == hg.QRScanned) {
+				continue
+			}
+			lastStatus = res.Status
 			refreshed := decodeQRBitmap(res.ImageBytes, nil)
 			var acc hg.Account
 			var cerr error
 			if perr == nil && res.Status == hg.QRConfirmed {
+				completed = true
 				a.post(func() {
 					if live() {
 						au.qrStatus, au.qrMsg = hg.QRConfirmed, "正在校验账号数据…"
@@ -773,7 +853,8 @@ func (a *app) hgApplyQRPoll(res hg.QRPollResult, perr error, refreshed *ui.Bitma
 func (a *app) hgOnLoginSuccess(acc hg.Account) {
 	h := a.hg
 	api := h.auth.api
-	h.auth = hgAuth{api: api, checked: true, gen: h.auth.gen + 1, signedIn: true, account: acc}
+	a.hgCloseLogin()
+	h.auth = hgAuth{api: api, checked: true, gen: h.auth.gen + 1, signedIn: true, account: acc, webDone: h.auth.webDone}
 	a.toast = "已登录红果账号：" + hgFirstNonEmpty(acc.Name, "红果用户")
 	a.hgRefreshCloud()
 }
@@ -784,8 +865,10 @@ func (a *app) hgOpenLogin() {
 		a.toast = "红果账号不可用：" + hgFirstNonEmpty(h.err, "没有可写的配置目录")
 		return
 	}
+	a.hgCloseLogin()
 	h.auth.accountOpen = false
 	h.auth.loginOpen = true
+	h.auth.loginMode = hgLoginQR
 	a.hgStartQR()
 }
 
@@ -806,6 +889,223 @@ func (a *app) hgCloseLogin() {
 	}
 	a.hg.auth.loginOpen = false
 	a.hgStopQR()
+	a.hgCloseWebLogin()
+}
+
+func (a *app) hgSwitchLoginMode(mode hgLoginMode) {
+	if a.hg == nil || !a.hg.auth.loginOpen || a.hg.auth.loginMode == mode {
+		return
+	}
+	a.hg.auth.loginMode = mode
+	if mode == hgLoginWeb {
+		a.hgStopQR()
+		a.hgOpenWebLogin()
+	} else {
+		a.hgCloseWebLogin()
+		a.hgStartQR()
+	}
+}
+
+func (a *app) hgCloseWebLogin() {
+	au := &a.hg.auth
+	au.webGen++
+	if au.webCancel != nil {
+		au.webCancel()
+		au.webCancel = nil
+	}
+	if au.webView != nil {
+		au.webView.Destroy()
+		au.webView = nil
+	}
+	au.webPhase, au.webStatus, au.webErr = hgWebIdle, "", ""
+}
+
+func (a *app) hgReloadWebLogin() {
+	if a.hg != nil && a.hg.auth.loginOpen && a.hg.auth.loginMode == hgLoginWeb {
+		a.hgOpenWebLogin()
+	}
+}
+
+func (a *app) hgOpenWebLogin() {
+	h := a.hg
+	au := &h.auth
+	a.hgCloseWebLogin()
+	au.webPhase, au.webStatus = hgWebPreparing, "正在准备官网登录页…"
+	var p *mygo.Page
+	if a.win != nil {
+		v, err := a.win.NewWebView(mygo.WebViewOptions{
+			URL:             "about:blank",
+			Page:            mygo.PageOptions{UserAgentSuffix: safariUA, PreloadScript: hgWebLoginScrollableDialog},
+			BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
+		})
+		if err != nil {
+			au.webPhase, au.webStatus, au.webErr = hgWebFailed, "官网登录页打开失败", err.Error()
+			return
+		}
+		au.webView = v
+		p = v.Page()
+		p.SetAudioMuted(true)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	au.webCancel = cancel
+	gen, previous := au.webGen, au.webDone
+	done := make(chan struct{})
+	au.webDone = done
+	live := func() bool { return ctx.Err() == nil && a.hg == h && au.webGen == gen && au.loginOpen }
+	post := func(fn func()) {
+		a.post(func() {
+			if live() {
+				fn()
+			}
+		})
+	}
+	if p != nil {
+		p.OnDidFinishLoad(func() {
+			post(func() {
+				if !p.IsLoading() {
+					go hgOpenOfficialLoginModal(ctx, p)
+				}
+			})
+		})
+		p.OnDidFailLoad(func(e *mygo.LoadError) {
+			if e == nil || e.URL == "about:blank" {
+				return
+			}
+			desc := e.Description
+			post(func() {
+				if au.webPhase == hgWebWaiting {
+					au.webPhase, au.webStatus, au.webErr = hgWebFailed, "官网登录页加载失败", desc
+				}
+			})
+		})
+	}
+
+	api, interval := au.api, hgWebPollInterval
+	readCookies, clearCookies := hgSiteCookies, hgClearWebCookies
+	go func() {
+		defer close(done)
+		if previous != nil {
+			<-previous
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := clearCookies(); err != nil {
+			post(func() {
+				au.webPhase, au.webStatus, au.webErr = hgWebFailed, "无法清理官网登录状态，请刷新重试", err.Error()
+			})
+			return
+		}
+		ready := make(chan struct{})
+		post(func() {
+			au.webPhase, au.webStatus = hgWebWaiting, "请在官网页面完成登录"
+			if p != nil {
+				_ = p.LoadURL(hgWebLoginURL)
+			}
+			close(ready)
+		})
+		select {
+		case <-ctx.Done():
+			return
+		case <-ready:
+		}
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		var lastFailedFP [sha256.Size]byte
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			list, err := readCookies()
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				continue
+			}
+			cookies, fp := hgWebSessionCookies(list)
+			if cookies == nil || fp == lastFailedFP {
+				continue
+			}
+			post(func() { au.webPhase, au.webStatus, au.webErr = hgWebVerifying, "正在校验账号数据…", "" })
+			verifyCtx, stop := context.WithTimeout(ctx, hgRequestTimeout)
+			acc, err := api.CompleteCookieLogin(verifyCtx, cookies)
+			stop()
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				post(func() { a.hgOnLoginSuccess(acc) })
+				return
+			}
+			lastFailedFP = fp
+			post(func() {
+				au.webPhase, au.webStatus, au.webErr = hgWebFailed, "账号校验失败，请重新登录", err.Error()
+			})
+			if clearCookies() == nil && p != nil {
+				post(func() { _ = p.LoadURL(hgWebLoginURL) })
+			}
+		}
+	}()
+}
+
+func hgOpenOfficialLoginModal(ctx context.Context, p *mygo.Page) {
+	u, err := url.Parse(p.URL())
+	if ctx.Err() != nil || err != nil || u.Scheme != "https" || (u.Host != hgWebLoginDomain && u.Host != "www."+hgWebLoginDomain) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _ = p.EvalContext(ctx, `
+if (location.origin !== "https://hongguoduanju.com" && location.origin !== "https://www.hongguoduanju.com") return;
+if (window.__mygoHongguoLoginOpened || document.querySelector('[role="dialog"]')) return;
+const btn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent && b.textContent.trim() === '登录' && String(b.className || '').includes('pc-entry'));
+if (!btn) return;
+window.__mygoHongguoLoginOpened = true;
+btn.click();`)
+}
+
+func hgWebSessionCookies(list []mygo.Cookie) (map[string]string, [sha256.Size]byte) {
+	cookies := make(map[string]string)
+	now := time.Now()
+	for _, ck := range list {
+		host := strings.TrimPrefix(strings.ToLower(ck.Domain), ".")
+		if host != hgWebLoginDomain && !strings.HasSuffix(host, "."+hgWebLoginDomain) {
+			continue
+		}
+		if ck.Value != "" && (ck.Expires.IsZero() || ck.Expires.After(now)) && cookies[ck.Name] == "" {
+			cookies[ck.Name] = ck.Value
+		}
+	}
+	fp := sha256.New()
+	hasSession := false
+	for _, name := range slices.Sorted(maps.Keys(cookies)) {
+		if hg.IsSessionCookie(name) {
+			fmt.Fprintf(fp, "%q=%q;", name, cookies[name])
+			hasSession = true
+		}
+	}
+	if !hasSession {
+		return nil, [sha256.Size]byte{}
+	}
+	return cookies, [sha256.Size]byte(fp.Sum(nil))
+}
+
+func clearHongguoWebCookies() error {
+	list, err := siteCookies(hgWebLoginDomain)
+	if err != nil {
+		return err
+	}
+	for _, ck := range list {
+		if err := mygo.Cookies.Delete(ck); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // hgCloseAuthDialogs closes the login or account dialog; it reports whether

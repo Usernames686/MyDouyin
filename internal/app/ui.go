@@ -81,6 +81,13 @@ func (a *app) view(c *ui.Context) {
 	if m := a.collectFolders; m != nil && (a.mode != modeDouyin || !p.plays() || a.clear || p.idx >= len(p.list) || p.list[p.idx] != m.slot) {
 		a.collectFolders = nil
 	}
+	if confirm := a.followConfirmation; confirm.slot != nil {
+		if left := confirm.until.Sub(a.clockNow()); left > 0 && a.signedIn && a.mode == modeDouyin && a.shownVideo() == confirm.slot {
+			c.After(left)
+		} else {
+			a.followConfirmation = followConfirmation{}
+		}
+	}
 	giftOpen := a.isShortVideo() && a.liveChat != nil && a.liveChat.gifts.open
 	a.mainVideo.begin(a.win)
 	defer a.mainVideo.end()
@@ -105,6 +112,7 @@ func (a *app) view(c *ui.Context) {
 	t.Selection = pal.accent.Alpha(0.35)
 	t.Font = appFont
 	c.SetTheme(&t)
+	defer a.sweepModeImages(a.hubUI.open)
 	defer a.img.sweep()
 	defer a.photos.sweep()
 	defer a.saveSettings()
@@ -133,10 +141,9 @@ func (a *app) view(c *ui.Context) {
 		c.OnShortcut(ui.Cmd, ui.Key6, func() { a.switchMode(modeRenren) })
 		c.OnShortcut(ui.Cmd, ui.Key7, func() { a.switchMode(modeTVBox) })
 	}
-	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
-		letters := !modalOpen && !textFocused
-		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
-		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
+	if a.isShortVideo() && !modalOpen && !textFocused {
+		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
+		onArrow(c, ui.KeyUp, true, func() { a.step(-1) })
 	}
 	if a.hgPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.hgSwipe(1) })
@@ -169,7 +176,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
 	root := ui.Box(c).Fill()
-	shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
+	shortVideoBlocked := modalOpen || textFocused
 	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
 		// around everything it comes before a button the pointer focused,
@@ -282,7 +289,10 @@ func (a *app) view(c *ui.Context) {
 				a.stage(c, p)
 				if a.sheet != nil {
 					w, _ := c.Size()
-					a.theaterSide(c, "theater-comments", sideW(w), func() { a.commentPanel(c, a.sheet) })
+					panel := a.theaterSide(c, "theater-comments", sideW(w), func() { a.commentPanel(c, a.sheet) })
+					if a.mode == modeDouyin {
+						panel.Transition(videoSheetMotion)
+					}
 				}
 			})
 			return
@@ -307,7 +317,7 @@ func (a *app) view(c *ui.Context) {
 						case p.user != nil:
 							a.profileHeader(c, *p.user, false)
 						case len(p.users) > 0:
-							a.usersRow(c.Key("users"), p.users)
+							a.usersRow(c.Key("users"), p.users, nil)
 						}
 					}
 					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
@@ -539,37 +549,58 @@ func (a *app) searchList(c *ui.Context) {
 	})
 }
 
-// followsRow runs along the top of 关注: the accounts followed, each a
-// picture over its name, which opens its videos.
+// followsRow shows live accounts first, then the other accounts followed.
 func (a *app) followsRow(c *ui.Context) {
 	msg, us := a.followMsg, a.follows
+	var rooms []dy.Video
 	if a.isTikTok() {
 		msg, us = a.ttFollowMsg, a.ttFollows
-	}
-	if msg != "" {
-		ui.Text(c, msg).FontSize(12).TextColor(pal.faint).Margin(4, 24, 8, 24)
-		return
-	}
-	if !a.isTikTok() {
-		var visible []dy.User
-		for _, u := range us {
-			if st, changed := a.followState[u.ID]; !changed || st > 0 || a.followBusy[u.ID] {
-				visible = append(visible, u)
+	} else {
+		if a.signedIn && a.c != nil {
+			a.refreshFollowLive()
+			if !a.followLiveSync.busy {
+				c.After(max(time.Second, time.Until(a.followLiveSync.at.Add(accountCooldown))))
 			}
 		}
-		us = visible
+		visible := func(id string) bool {
+			st, changed := a.followState[id]
+			return !changed || st > 0 || a.followBusy[id]
+		}
+		var followed []dy.User
+		for _, u := range us {
+			if visible(u.ID) {
+				followed = append(followed, u)
+			}
+		}
+		us = followed
+		for _, v := range a.followLive {
+			if visible(v.AuthorID) {
+				rooms = append(rooms, v)
+			}
+		}
 	}
-	a.usersRow(c.Key("follows"), us)
+	a.usersRow(c.Key("follows"), us, rooms)
+	if msg != "" {
+		ui.Text(c, msg).FontSize(12).TextColor(pal.faint).Margin(4, 24, 8, 24)
+	}
 }
 
-// usersRow is accounts in a row, each a picture over its name, which opens
-// its videos: the ones followed atop 关注, the ones found atop a search.
-func (a *app) usersRow(c *ui.Context, us []dy.User) {
-	if len(us) == 0 {
+// usersRow shows followed or searched accounts. A live account's avatar
+// opens its broadcast, and its name still opens the profile.
+func (a *app) usersRow(c *ui.Context, us []dy.User, rooms []dy.Video) {
+	if len(us) == 0 && len(rooms) == 0 {
 		return
 	}
 	ui.ScrollHorizontal(c).Height(84+barGutter).Padding(0, 18, barGutter, 18).Gap(4).AlignItems(ui.Center).Children(func() {
+		live := make(map[string]bool, len(rooms))
+		for _, v := range rooms {
+			live[v.AuthorID] = true
+			a.followLiveAvatar(c.Key(v.Live.WebRID), v)
+		}
 		for _, u := range us {
+			if u.ID != "" && live[u.ID] {
+				continue
+			}
 			b := ui.ButtonBase(c.Key("u:"+u.ID)).Column().Width(68).Padding(6, 2).Gap(6).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(u.Name)
 			if b.Hovered() {
 				b.Background(pal.hover)
@@ -581,6 +612,40 @@ func (a *app) usersRow(c *ui.Context, us []dy.User) {
 			if b.Clicked() {
 				a.openAuthorHandle(a.cur(), u.Name, u.ID, u.Handle)
 			}
+		}
+	})
+}
+
+func (a *app) followLiveAvatar(c *ui.Context, v dy.Video) {
+	ui.Column(c).Width(68).Gap(2).AlignItems(ui.Center).Children(func() {
+		b := ui.ButtonBase(c.Key("watch")).Size(62, 54).Radius(10).Center().FocusRing(false).
+			Cursor(ui.CursorPointer).Label("观看" + v.Author + "的直播")
+		if b.Hovered() {
+			b.Background(pal.hover)
+		}
+		b.Children(func() {
+			ui.Box(c).Size(46, 46).Radius(23).Border(2, pal.accent).Center().Margin(0, 0, 5, 0).Children(func() {
+				a.avatar(c, pal, v.Avatar, v.Author, 38)
+			})
+			ui.Box(c).Absolute().Left(10).Right(10).Bottom(0).Height(15).Radius(5).Center().Background(pal.accent).Children(func() {
+				ui.Text(c, "直播中").FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+			})
+		})
+		if b.Clicked() {
+			a.openAccountLive(v)
+		}
+		if v.AuthorID == "" {
+			ui.Text(c, v.Author).FontSize(11.5).TextColor(pal.muted).SingleLine().MaxWidth(64)
+			return
+		}
+		name := ui.ButtonBase(c.Key("profile")).Width(64).Height(22).Radius(6).Center().FocusRing(false).
+			Cursor(ui.CursorPointer).Label(v.Author)
+		if name.Hovered() {
+			name.Background(pal.hover)
+		}
+		name.Children(func() { ui.Text(c, v.Author).FontSize(11.5).TextColor(pal.muted).SingleLine().MaxWidth(64) })
+		if name.Clicked() {
+			a.openAuthor(a.cur(), v.Author, v.AuthorID)
 		}
 	})
 }
@@ -645,6 +710,18 @@ func (a *app) profileHeader(c *ui.Context, u dy.User, isSelf bool) {
 		ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, u.Name).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				if !a.isTikTok() && u.Live != nil {
+					watch := ui.ButtonBase(c.Key("profile-live")).Height(28).PaddingX(9).Gap(5).Radius(8).
+						AlignItems(ui.Center).FocusRing(false).Cursor(ui.CursorPointer).Label("观看直播")
+					watch.Background(pal.accent.Alpha(onOff[float32](watch.Hovered(), 0.23, 0.14)))
+					watch.Children(func() {
+						ui.Icon(c, iconLive).Size(14, 14).TextColor(pal.accent)
+						ui.Text(c, "直播中").FontSize(12).FontWeight(700).TextColor(pal.accent).SingleLine()
+					})
+					if watch.Clicked() {
+						a.openAccountLive(*u.Live)
+					}
+				}
 				if !isSelf && u.ID != "" && u.ID != a.me.ID {
 					a.followPill(c, u.ID, u.UID, u.Name, u.FollowStatus)
 				}
@@ -1114,6 +1191,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 	}
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(12).Clip().Background(ui.RGB(0, 0, 0))
+	if a.mode == modeDouyin {
+		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
+	}
 	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativePlayer(p.list[p.idx].vp) || nativePlayer(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
 	}
@@ -1147,6 +1227,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		return true
 	})
 	box.Children(func() {
+		a.drawVideoFeedback(c, p)
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
 			return a.pictureInput(p, ev)
 		})
@@ -1772,6 +1853,7 @@ func (a *app) pipView(c *ui.Context) {
 			a.albumPicture(c, s, &a.pipVideo, 0)
 		} else {
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.switchStream(s)
 		}
 		if box.Hovered() || a.paused {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
@@ -1811,7 +1893,7 @@ const (
 // theaterSide is a panel w wide in 网页全屏, the comments or the episodes: beside
 // the video where the window leaves it theaterVideoW, else over it at the
 // right, as a phone's sheet, the window as narrow as the user made it.
-func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) {
+func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) ui.Element {
 	// Inset 16 all round: apart from the video beside it as from the window's
 	// edges. Where the window's own buttons sit over its top (Windows' on the
 	// right, or macOS's when the window leaves no room left of it), it starts
@@ -1825,7 +1907,7 @@ func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) {
 	if !panelBeside(winW, w) {
 		box.Absolute().Top(0).Right(0).Bottom(0).ZIndex(40)
 	}
-	box.Children(panel)
+	return box.Children(panel)
 }
 
 // theaterVideoW is the least the video keeps beside a panel in 网页全屏: room
@@ -2414,9 +2496,10 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 	col.Children(func() {
 		avatarSize := icon + 16
 		canFollow := s.v.AuthorID != "" && s.v.AuthorID != a.me.ID
-		ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, float32(10), float32(0))).Margin(0, 0, 2, 0).Children(func() {
+		author := ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, float32(10), float32(0))).Margin(0, 0, 2, 0)
+		author.Children(func() {
 			// The avatar opens TA的作品 beside the video (#29); the name
-			// under it and F open the author's page.
+			// opens the author's page.
 			works := s.v.Live == nil && a.tabShows(sheetTabAuthor, s.v)
 			ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).Label(onOff(works, "TA的作品", "作者主页")).
 				Radius(999).Border(2, white)
@@ -2425,37 +2508,49 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 				switch {
 				case !works:
 					a.openAuthorHandle(p, s.v.Author, s.v.AuthorID, s.v.AuthorHandle)
-				case a.sheet == nil:
-					a.comments(s)
-					a.showSheetTab(a.sheet, sheetTabAuthor)
-				case a.sheet.tab == sheetTabAuthor:
-					a.sheet = nil
 				default:
-					a.pickSheetTab(a.sheet, sheetTabAuthor)
+					a.toggleVideoSheet(s, sheetTabAuthor)
 				}
 			}
-			if canFollow {
-				status := a.followStatus(s.v.AuthorID, s.v.AuthorFollow)
-				busy := a.followBusy[s.v.AuthorID]
-				followed := status > 0
-				const badge = float32(22)
-				fb := ui.ButtonBase(c.Key("follow:"+s.v.AuthorID)).Absolute().
-					Left((avatarSize-badge)/2).Bottom(0).Size(badge, badge).Radius(badge / 2).
-					Center().FocusRing(false).Label(onOff(followed, "取消关注作者", "关注作者"))
-				if followed {
-					fb.Background(ui.RGBA(34, 38, 48, 0.94)).Border(1.5, ui.RGBA(255, 255, 255, 0.75)).Children(func() {
-						ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
-					})
-				} else {
-					fb.Background(vid.accent).Border(1.5, white).Children(func() {
-						ui.Icon(c, iconPlus).Size(12, 12).TextColor(white)
-					})
+			if !canFollow {
+				return
+			}
+			busy := a.followBusy[s.v.AuthorID]
+			followed := a.followStatus(s.v.AuthorID, s.v.AuthorFollow) > 0
+			isTT := a.isTikTok()
+			const badge = float32(22)
+			left := (avatarSize - badge) / 2
+			badgeBG, badgeBorder := ui.RGBA(34, 38, 48, 0.94), ui.RGBA(255, 255, 255, 0.75)
+			if followed && !busy && a.followConfirmation.slot == s {
+				ui.Box(c.Key("follow-confirmed")).Absolute().Left(left).Bottom(0).Size(badge, badge).Radius(badge/2).
+					Center().PassThrough().Role(ui.RoleStatus).Label("关注成功").Background(badgeBG).Border(1.5, badgeBorder).Children(func() {
+					ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
+				})
+				return
+			}
+			unfollow := followed && (isTT || !busy)
+			label := onOff(unfollow, "取消关注作者", "关注作者")
+			fb := ui.ButtonBase(c.Key("follow:"+s.v.AuthorID)).Absolute().
+				Left(left).Bottom(0).Size(badge, badge).Radius(badge / 2).Center().FocusRing(false).Label(label)
+			if unfollow && !isTT && !author.Hovered() && !ab.FocusVisible() && !fb.FocusVisible() {
+				fb.Hidden(true)
+				return
+			}
+			ic := iconPlus
+			if unfollow {
+				ic = onOff(isTT, iconCheck, iconMinus)
+				fb.Background(badgeBG).Border(1.5, badgeBorder)
+				if !isTT {
+					fb.Tooltip(label)
 				}
-				if busy {
-					fb.Opacity(0.55)
-				} else if fb.Clicked() {
-					a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
-				}
+			} else {
+				fb.Background(vid.accent).Border(1.5, white)
+			}
+			fb.Children(func() { ui.Icon(c, ic).Size(12, 12).TextColor(white) })
+			if busy {
+				fb.Opacity(0.55)
+			} else if fb.Clicked() {
+				a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 			}
 		})
 		under := func(text string) {
@@ -2485,14 +2580,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 				a.like(s)
 			}
 			if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
-				switch {
-				case a.sheet == nil:
-					a.comments(s)
-				case a.sheet.tab == sheetTabComments:
-					a.sheet = nil
-				default:
-					a.pickSheetTab(a.sheet, sheetTabComments)
-				}
+				a.toggleVideoSheet(s, sheetTabComments)
 			}
 			collect := action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white))
 			if s.saving {
@@ -2651,7 +2739,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 		if a.mode == modeDouyin && s.v.ID != "" && s.v.Live == nil {
 			state := a.videoFeedback[s.v.ID]
 			pending := state != nil && state.pending
-			if a.setRecommended != nil {
+			if a.canRecommend(s) {
 				recommended := a.videoRecommended(s)
 				b := menuItem(c, onOff(recommended, iconCheck, iconSpark), onOff(recommended, "取消推荐", "推荐给朋友"))
 				if pending {
@@ -2798,12 +2886,24 @@ func sideW(winW float32) float32 {
 	return 380
 }
 
+var videoSheetMotion = ui.ElementTransition{
+	Duration: 180 * time.Millisecond,
+	Ease:     smoothstep,
+	Position: true,
+	Enter:    &ui.Motion{X: 16, XPercent: 100},
+	Exit:     &ui.Motion{X: 16, XPercent: 100},
+}
+
 // commentPanel is the panel beside the video: its tabs, and under them the
 // tab on screen, which dissolves into the one pressed next rather than cuts.
 func (a *app) commentPanel(c *ui.Context, sh *sheet) {
 	winW, _ := c.Size()
 	panelW := sideW(winW)
-	ui.Column(c.Key("comments")).Width(panelW).Radius(12).Clip().Background(pal.raised).Children(func() {
+	panel := ui.Column(c.Key("comments")).Width(panelW).Radius(12).Clip().Background(pal.raised)
+	if a.mode == modeDouyin && !a.theater {
+		panel.Transition(videoSheetMotion)
+	}
+	panel.Children(func() {
 		a.sheetTabsRow(c, sh)
 		dissolve := ui.Animation{Duration: 150 * time.Millisecond, Ease: smoothstep, NonMotion: true}
 		body := ui.Column(c.Key("sheet-body")).Grow(1).MinHeight(0)
@@ -3139,7 +3239,6 @@ type emojiRef struct {
 type emojiCached struct {
 	spans []ui.Span
 	refs  []emojiRef
-	dm    *dmShaped // the text shaped as a bullet comment, once one shows it (danmakuText)
 }
 
 // emojiSpans are text in size and weight, the emoji it names objects in it,
@@ -3359,10 +3458,6 @@ func subLine(c *ui.Context, lead string, likes int) {
 	})
 }
 
-// worksNear is how close to the end of TA的作品 the grid may scroll before
-// the next page is asked for.
-const worksNear = 240
-
 // worksTab is TA的作品: the author atop it (worksHead), then their videos'
 // covers three to a row, the one playing marked, a press playing it. The
 // next page is asked for as the grid scrolls near its end.
@@ -3371,26 +3466,40 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 	a.loadAuthorProfile(sh)
 	f := sh.feed(sheetTabAuthor)
 	vs, busy, done, msg := f.videos()
-	if st := &f.scroll; !busy && !done && msg == "" && len(vs) > 0 && st.MaxY > 0 && st.Y >= st.MaxY-worksNear {
-		a.moreFeed(sh, sheetTabAuthor)
-		vs, busy, done, msg = f.videos()
+	end := 1 + (len(vs)+2)/3
+	w := float32(int((panelW - 2*pad - 2*gap) / 3))
+	f.list.KeepOffset = true
+	f.list.Key = func(row int) any {
+		if row == end {
+			return "foot"
+		}
+		return row
+	}
+	f.list.NearEnd = 2
+	f.list.EndReached = func(last int) {
+		if !busy && !done && msg == "" && len(vs) > 0 {
+			a.moreFeed(sh, sheetTabAuthor)
+		}
 	}
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		listFoot(c)
-		ui.Scroll(c.Key(sheetTabAuthor)).Grow(1).Padding(0, 0, listFade, 0).TrackScroll(&f.scroll).Children(func() {
-			a.worksHead(c, sh, f.profile)
-			w := float32(int((panelW - 2*pad - 2*gap) / 3))
-			ui.Column(c).Padding(0, pad).Gap(gap).Children(func() {
-				for i := 0; i < len(vs); i += 3 {
-					ui.Row(c).Gap(gap).Children(func() {
-						for j := i; j < min(i+3, len(vs)); j++ {
-							a.workCell(c, sh, vs[j], j, w)
-						}
-					})
-				}
-			})
-			a.feedFoot(c, sh, sheetTabAuthor, len(vs), busy, done, msg)
-		})
+		ui.List(c.Key(sheetTabAuthor), &f.list, end+1, func(row int) {
+			switch row {
+			case 0:
+				a.worksHead(c, sh, f.profile)
+			case end:
+				ui.Column(c).Padding(0, 0, listFade, 0).Children(func() {
+					a.feedFoot(c, sh, sheetTabAuthor, len(vs), busy, done, msg)
+				})
+			default:
+				i := 3 * (row - 1)
+				ui.Row(c).Padding(0, pad, gap, pad).Gap(gap).Children(func() {
+					for j := i; j < min(i+3, len(vs)); j++ {
+						a.workCell(c, sh, vs[j], j, w)
+					}
+				})
+			}
+		}).Grow(1)
 	})
 }
 
@@ -3910,6 +4019,7 @@ var (
 	iconComment     = fillIcon(`<path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.6 1.4 4.9 3.6 6.5L5 21.5l4-2c.9.2 1.9.3 3 .3 5.5 0 10-3.8 10-8.5S17.5 3 12 3z"/>`)
 	iconDownload    = strokeIcon(`<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`)
 	iconCheck       = strokeIcon(`<path d="M20 6 9 17l-5-5"/>`)
+	iconMinus       = strokeIcon(`<path d="M5 12h14"/>`)
 	iconCompass     = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>`)
 	iconFollow      = strokeIcon(`<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.5 3-6 7-6 1.3 0 2.5.3 3.5.8"/><path d="m15 17 2 2 4-4"/>`)
 	iconFriends     = strokeIcon(`<circle cx="9" cy="8" r="4"/><path d="M2 20c0-3.5 3-6 7-6s7 2.5 7 6"/><path d="M16 4.2a4 4 0 0 1 0 7.6"/><path d="M19 14.5c1.8.9 3 2.9 3 5.5"/>`)

@@ -146,12 +146,7 @@ func (s *AccountService) callWith(ctx context.Context, sess *accountSession, met
 	if sess.Token != "" {
 		req.Header.Set("x-tt-token", sess.Token)
 	}
-	client := &http.Client{
-		Timeout:       20 * time.Second,
-		Transport:     s.roundTripper(),
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()

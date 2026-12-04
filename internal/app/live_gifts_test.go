@@ -9,6 +9,7 @@ import (
 )
 
 func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
+	t.Parallel()
 	p := stub("直播", 1)
 	p.list[0].v.Author = "主播甲"
 	room := &dy.Live{WebRID: "123"}

@@ -83,6 +83,7 @@ func TestMyTikTokModeIsolatesState(t *testing.T) {
 }
 
 func TestSettingsPersistPlatformProxyAndRegion(t *testing.T) {
+	t.Parallel()
 
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := &app{settingsFile: file, mode: modeTikTok}
@@ -90,7 +91,7 @@ func TestSettingsPersistPlatformProxyAndRegion(t *testing.T) {
 		t.Fatalf("applyProxySetting: %v", err)
 	}
 	a.applyTikTokRegion("JP")
-	a.saveSettings()
+	flushTestSettings(t, a)
 
 	b := &app{}
 	b.loadSettings(file)
@@ -219,6 +220,7 @@ func TestTikTokCommentTranslation(t *testing.T) {
 }
 
 func TestAllowTikTokPopupOAuthHosts(t *testing.T) {
+	t.Parallel()
 	for _, u := range []string{
 		"",
 		"about:blank",
@@ -377,6 +379,7 @@ func TestTikTokAutoLoginRestoresSession(t *testing.T) {
 // #19: MyTikTok's 关注 shows the accounts followed along its top, as Douyin's
 // does, and one opens that account's page; a failed load says why.
 func TestTikTokFollowPageShowsAccountsFollowed(t *testing.T) {
+	t.Parallel()
 	f := &page{title: "关注", grid: true, done: true}
 	var opened string
 	a := withRoots(&app{pages: []*page{f}, posted: make(chan func(), 8), signedIn: true})

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,37 +22,37 @@ import (
 type stubYTService struct {
 	mu sync.Mutex
 
-	homeFn       func(ctx context.Context, cont string) (yt.FeedPage, error)
-	topicFn      func(ctx context.Context, channelID, cont string) (yt.FeedPage, error)
-	subsFn       func(ctx context.Context, cont string) (yt.FeedPage, error)
-	libraryFn    func(ctx context.Context, browseID, cont string) (yt.FeedPage, error)
-	ownersFn     func(items []yt.Video)
-	searchFn     func(ctx context.Context, query, cont string) (yt.FeedPage, error)
+	homeFn        func(ctx context.Context, cont string) (yt.FeedPage, error)
+	topicFn       func(ctx context.Context, channelID, cont string) (yt.FeedPage, error)
+	subsFn        func(ctx context.Context, cont string) (yt.FeedPage, error)
+	libraryFn     func(ctx context.Context, browseID, cont string) (yt.FeedPage, error)
+	ownersFn      func(items []yt.Video)
+	searchFn      func(ctx context.Context, query, cont string) (yt.FeedPage, error)
 	suggestFn     func(ctx context.Context, query string) ([]string, error)
 	watchFn       func(ctx context.Context, videoID string) (*yt.WatchSession, error)
 	watchDetailFn func(ctx context.Context, videoID, channelID string, needPage bool) (yt.VideoDetail, error)
 	fetchTextFn   func(ctx context.Context, rawURL string) (string, error)
 	commentsFn    func(ctx context.Context, token string) (yt.CommentPage, error)
-	channelFn    func(ctx context.Context, channelID, cont string) (yt.ChannelInfo, error)
-	fetchSubFn   func(ctx context.Context, track yt.SubtitleTrack) ([]yt.SubtitleCue, error)
-	transSubFn   func(ctx context.Context, cues []yt.SubtitleCue, targetLang string) ([]yt.SubtitleCue, error)
-	setLikedFn   func(ctx context.Context, videoID string, like bool) error
-	setSubFn     func(ctx context.Context, channelID string, sub bool) error
-	watchLatFn   func(ctx context.Context, videoID string) error
-	startLoginFn func(ctx context.Context) (yt.DeviceAuthCode, error)
-	pollLoginFn  func(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error)
-	logoutFn     func() error
-	accountFn    func(ctx context.Context) (yt.Account, error)
+	channelFn     func(ctx context.Context, channelID, cont string) (yt.ChannelInfo, error)
+	fetchSubFn    func(ctx context.Context, track yt.SubtitleTrack) ([]yt.SubtitleCue, error)
+	transSubFn    func(ctx context.Context, cues []yt.SubtitleCue, targetLang string) ([]yt.SubtitleCue, error)
+	setLikedFn    func(ctx context.Context, videoID string, like bool) error
+	setSubFn      func(ctx context.Context, channelID string, sub bool) error
+	watchLatFn    func(ctx context.Context, videoID string) error
+	startLoginFn  func(ctx context.Context) (yt.DeviceAuthCode, error)
+	pollLoginFn   func(ctx context.Context, deviceCode string) (yt.DeviceAuthPollResult, error)
+	logoutFn      func() error
+	accountFn     func(ctx context.Context) (yt.Account, error)
 
-	hasSession   bool
-	fastReady    bool
-	mediaClient  *http.Client
-	account      yt.Account
-	proxies      []string
-	likedCalls   int
-	subCalls     int
-	signedJSURL  string
-	signedSTS    int
+	hasSession  bool
+	fastReady   bool
+	mediaClient *http.Client
+	account     yt.Account
+	proxies     []string
+	likedCalls  int
+	subCalls    int
+	signedJSURL string
+	signedSTS   int
 }
 
 func (s *stubYTService) Home(ctx context.Context, cont string) (yt.FeedPage, error) {
@@ -312,7 +313,7 @@ func (s *stubYTService) MediaClient() *http.Client {
 func (s *stubYTService) MediaHeaders() map[string]string {
 	return map[string]string{"Origin": "https://www.youtube.com"}
 }
-func (s *stubYTService) Image(context.Context, string) ([]byte, error)     { return nil, nil }
+func (s *stubYTService) Image(context.Context, string) ([]byte, error) { return nil, nil }
 func (s *stubYTService) FetchText(ctx context.Context, rawURL string) (string, error) {
 	s.mu.Lock()
 	fn := s.fetchTextFn
@@ -355,6 +356,7 @@ func waitYTPost(t *testing.T, a *app, tt *ui.Tester, cond func() bool) {
 }
 
 func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
+	t.Parallel()
 	initCalls := 0
 	svc := &stubYTService{
 		homeFn: func(context.Context, string) (yt.FeedPage, error) {
@@ -412,6 +414,7 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 		t.Fatalf("expected home video card rendered, texts=%q", tt.Texts())
 	}
 
+	flushTestSettings(t, a)
 	// Verify persistence of mode="youtube".
 	a2 := &app{}
 	a2.loadSettings(settingsPath)
@@ -421,6 +424,7 @@ func TestYTModeSwitchLazyInitAndPersistence(t *testing.T) {
 }
 
 func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("reproduces the macOS native display error and YouTube format selection")
 	}
@@ -497,6 +501,7 @@ func TestYTDisplayRejectsHDRAndResumesWithSDR(t *testing.T) {
 }
 
 func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
+	t.Parallel()
 	opened := &biliOpenedPlayers{}
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -656,6 +661,7 @@ func TestYTDirectVideoURLOpensSABRPlayerWithSubtitlesAndChapters(t *testing.T) {
 }
 
 func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
+	t.Parallel()
 	var pollCount int
 	var openedMu sync.Mutex
 	var openedURL string
@@ -750,6 +756,7 @@ func TestYTProxyPropagationAndDeviceOAuthLogin(t *testing.T) {
 }
 
 func TestYTPlayerSignerAndIIFEHelpers(t *testing.T) {
+	t.Parallel()
 	sample := `var _yt_player={};(function(g){var window=this;function helper(x){return x}
 Kza=function(a,b="",c=""){a=new g.Kz(a,!0);a.set("alr","yes");return a};function other(){return 1}})(_yt_player);`
 	if got, err := findYTPlayerSigner(sample); err != nil || got != (ytPlayerSigner{name: "Kza"}) {
@@ -777,6 +784,7 @@ foo(){g.B[54]=1;g.B[55]=513383;b=Vr("");g.B[54]=6790049}`
 // TestYTLiveIntegration runs live end-to-end checks against real YouTube over
 // the configured/system overseas proxy when YT_LIVE=1 is set.
 func TestYTLiveIntegration(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("YT_LIVE") != "1" {
 		t.Skip("set YT_LIVE=1 to run live YouTube integration test")
 	}
@@ -878,6 +886,7 @@ func TestYTLiveIntegration(t *testing.T) {
 }
 
 func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
+	t.Parallel()
 	var lyrics strings.Builder
 	lyrics.WriteString("Film Noir out now\n\nLyrics:\n")
 	for i := 1; i <= 50; i++ {
@@ -997,6 +1006,7 @@ func TestYTWatchBelowStageScrollAndStageHeight(t *testing.T) {
 // Clicking the progress bar seeks: its handler once asked a stale element for
 // its bounds, which panicked, so every click and drag was dropped.
 func TestYTProgressBarClickSeeks(t *testing.T) {
+	t.Parallel()
 	var fp *fakeHGVideoPlayer
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -1043,6 +1053,7 @@ func TestYTProgressBarClickSeeks(t *testing.T) {
 // A signed-in home comes from the TV client, which names a video's author but
 // sends no avatar: the cards show first and take their avatars after.
 func TestYTHomeCardsTakeAvatarsAfterShowing(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	svc := &stubYTService{
 		homeFn: func(context.Context, string) (yt.FeedPage, error) {
@@ -1077,6 +1088,7 @@ func TestYTHomeCardsTakeAvatarsAfterShowing(t *testing.T) {
 // YouTube's bot check of a flagged proxy exit offers the web sign-in that
 // passes it; other refusals do not.
 func TestYTSignInRefusalOffersVerify(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		ws     yt.WatchSession
@@ -1115,6 +1127,7 @@ func TestYTSignInRefusalOffersVerify(t *testing.T) {
 // A seek that waits for its data shows a spinner until the video plays on;
 // a video waiting for its first picture shows none (its cover shows).
 func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
+	t.Parallel()
 	var fp *fakeHGVideoPlayer
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -1174,6 +1187,7 @@ func TestYTSeekShowsSpinnerUntilVideoPlaysOn(t *testing.T) {
 }
 
 func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
+	t.Parallel()
 	releaseDetail := make(chan struct{})
 	svc := &stubYTService{
 		watchFn: func(_ context.Context, videoID string) (*yt.WatchSession, error) {
@@ -1237,6 +1251,7 @@ func TestYTWatchStartsStreamBeforeDetailArrives(t *testing.T) {
 }
 
 func TestYTWebJSCacheSigningSeedAndIdlePolicy(t *testing.T) {
+	t.Parallel()
 	cacheDir := t.TempDir()
 	var fetches int
 	svc := &stubYTService{
@@ -1302,6 +1317,7 @@ func TestYTWebJSCacheSigningSeedAndIdlePolicy(t *testing.T) {
 }
 
 func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
+	t.Parallel()
 	var watchCalls int
 	var preconnectHits int
 	var mu sync.Mutex
@@ -1398,5 +1414,188 @@ func TestYTHoverPrefetchDebouncesConsumesOnceAndPreconnects(t *testing.T) {
 	mu.Unlock()
 	if afterClick != 1 {
 		t.Fatalf("click should reuse prefetched WatchSession, got %d Watch calls", afterClick)
+	}
+}
+
+// ytPlayerHarness is a MyYouTube app whose videos open on fake players: each
+// video offers formats[id] (1080p, 720p and 480p H.264 when unset), and
+// hold, when set, runs inside the stream's opening, as YouTube's pre-roll
+// wait does.
+func ytPlayerHarness(t *testing.T, settingsFile string, formats map[string][]yt.Format, hold func(media.StreamOptions)) (*app, *ui.Tester, *biliOpenedPlayers) {
+	t.Helper()
+	opened := &biliOpenedPlayers{}
+	svc := &stubYTService{
+		watchFn: func(_ context.Context, id string) (*yt.WatchSession, error) {
+			f, ok := formats[id]
+			if !ok {
+				f = []yt.Format{
+					{Itag: 137, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 1080, Width: 1920},
+					{Itag: 136, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 720, Width: 1280},
+					{Itag: 135, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 480, Width: 854},
+				}
+			}
+			f = append(slices.Clone(f), yt.Format{Itag: 140, IsAudio: true, MimeType: "audio/mp4", Codecs: "mp4a.40.2"})
+			return &yt.WatchSession{VideoID: id, ServerABRURL: "https://example.test/sabr", UstreamerConfig: []byte("cfg"), Formats: f}, nil
+		},
+	}
+	a := withRoots(&app{
+		pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 128),
+		settingsFile: settingsFile, volume: 1, speed: 1,
+		newYTService: func(yt.Config) yt.Service { return svc },
+		prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
+			return ws.ServerABRURL, nil, nil
+		},
+		openYTStream: func(_ context.Context, _ string, opts media.StreamOptions, _ bool) (players, error) {
+			if hold != nil {
+				hold(opts)
+			}
+			fp := &fakeHGVideoPlayer{opts: opts, dur: 10 * time.Minute}
+			opened.add(fp)
+			return players{vp: fp}, nil
+		},
+	})
+	t.Cleanup(a.ytClose)
+	a.loadSettings(settingsFile)
+	a.openHubLog()
+	tt := newTester(a)
+	a.switchMode(modeYouTube)
+	a.yt.cfg.AllowAV1, a.yt.cfg.PreferH264 = false, true
+	return a, tt, opened
+}
+
+func ytOpenAndWait(t *testing.T, a *app, tt *ui.Tester, id string) *ytPlayer {
+	t.Helper()
+	a.ytOpenVideo(yt.Video{ID: id, Title: "video " + id})
+	waitYTPost(t, a, tt, func() bool { yp := a.yt.player; return yp.pl.vp != nil && !yp.loading })
+	return a.yt.player
+}
+
+// A height picked in the quality menu is where every later video starts,
+// the next launch too, falling back to the best below it where a video has
+// none (#128).
+func TestYTFixedQualityCarriesToNextVideos(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	low := []yt.Format{
+		{Itag: 135, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 480, Width: 854},
+		{Itag: 134, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 360, Width: 640},
+	}
+	a, tt, opened := ytPlayerHarness(t, file, map[string][]yt.Format{"low": low}, nil)
+
+	if yp := ytOpenAndWait(t, a, tt, "first"); yp.curHeight != 1080 {
+		t.Fatalf("自动 should start at the top, got %dp", yp.curHeight)
+	}
+	a.yt.player.qualityOpen = true
+	tt.Frame()
+	if err := tt.Click("720P"); err != nil {
+		t.Fatal(err)
+	}
+	waitYTPost(t, a, tt, func() bool { return a.yt.player.curHeight == 720 && !a.yt.player.loading })
+
+	if yp := ytOpenAndWait(t, a, tt, "second"); yp.curHeight != 720 || opened.at(opened.len()-1).opts.SABR.Video.Itag != 136 {
+		t.Fatalf("the next video should start at 720p, got %dp", yp.curHeight)
+	}
+	yp := ytOpenAndWait(t, a, tt, "low")
+	yp.qualityOpen = true
+	tt.Frame()
+	if yp.curHeight != 480 || !tt.HasText("本片没有 720P，已回退到 480P") {
+		t.Fatalf("a video without 720p should play 480p and say so, got %dp, texts %q", yp.curHeight, tt.Texts())
+	}
+
+	flushTestSettings(t, a)
+	a2 := &app{}
+	a2.loadSettings(file)
+	if a2.ytQuality != 720 {
+		t.Fatalf("固定画质 not kept for the next launch: %d", a2.ytQuality)
+	}
+}
+
+// With 默认剧场模式 a video opens filling the window, its side panel shut
+// until 展开栏; Escape leaves 剧场 without changing the default, the player's
+// own toggle (Y, the 剧场 button, a double click) changes it (#130).
+func TestYTDefaultTheaterOpensWithoutSidePanel(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := ytPlayerHarness(t, filepath.Join(t.TempDir(), "settings.json"), nil, nil)
+	a.ytTheater = true
+
+	ytOpenAndWait(t, a, tt, "first")
+	tt.Frame()
+	if !a.theater {
+		t.Fatal("默认剧场模式 should open the video in 剧场")
+	}
+	if _, ok := tt.Find("收起侧栏"); ok {
+		t.Fatal("剧场 should open with the side panel shut")
+	}
+	if err := tt.Click("展开栏"); err != nil {
+		t.Fatalf("剧场 needs a way to the side panel: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if _, ok := tt.Find("收起侧栏"); !ok {
+		t.Fatal("展开栏 should open the side panel")
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.theater || !a.ytTheater {
+		t.Fatalf("Escape leaves 剧场 but keeps the default: theater %v, default %v", a.theater, a.ytTheater)
+	}
+	if _, ok := tt.Find("收起侧栏"); !ok {
+		t.Fatal("out of 剧场 the side panel comes back for a wide window")
+	}
+
+	tt.Key(0, ui.KeyY)
+	tt.Key(0, ui.KeyY)
+	tt.Frame()
+	if a.theater || a.ytTheater {
+		t.Fatalf("leaving 剧场 by its toggle should turn the default off: theater %v, default %v", a.theater, a.ytTheater)
+	}
+	ytOpenAndWait(t, a, tt, "second")
+	if a.theater {
+		t.Fatal("with the default off a video opens in the regular layout")
+	}
+}
+
+// While YouTube holds a video back for its declined pre-roll ad, the cover
+// counts the wait down rather than standing still (#129).
+func TestYTPreRollWaitCountsDown(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	a, tt, _ := ytPlayerHarness(t, filepath.Join(t.TempDir(), "settings.json"), nil, func(opts media.StreamOptions) {
+		opts.SABR.OnBackoff(12 * time.Second)
+		<-release
+	})
+	a.ytOpenVideo(yt.Video{ID: "ad", Title: "with an ad"})
+	waitYTPost(t, a, tt, func() bool { return tt.HasText("前贴片广告已跳过，YouTube 要求再等 12 秒才给正片") })
+	tt.Advance(5 * time.Second)
+	if !tt.HasText("前贴片广告已跳过，YouTube 要求再等 7 秒才给正片") {
+		t.Fatalf("5 s on the countdown should read 7: %q", tt.Texts())
+	}
+	close(release)
+	waitYTPost(t, a, tt, func() bool { return a.yt.player.pl.vp != nil && !a.yt.player.loading })
+	if tt.HasText("前贴片广告已跳过，YouTube 要求再等 12 秒才给正片") {
+		t.Fatal("the countdown should go once the video plays")
+	}
+}
+
+// A relaunch for an update opens the video that was playing again, where it
+// was (#131).
+func TestRelaunchResumesThePlayingVideo(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a, tt, opened := ytPlayerHarness(t, file, nil, nil)
+	ytOpenAndWait(t, a, tt, "watching")
+	opened.at(0).Seek(95 * time.Second)
+
+	args := a.resumeArgs([]string{"--other", resumeFlag + "youtube:stale"})
+	if want := []string{"--other", resumeFlag + "youtube:watching"}; !slices.Equal(args, want) {
+		t.Fatalf("relaunch args = %q, want %q", args, want)
+	}
+	flushTestSettings(t, a)
+
+	b, tt2, _ := ytPlayerHarness(t, file, nil, nil)
+	b.resumeLaunch(args)
+	waitYTPost(t, b, tt2, func() bool { yp := b.yt.player; return yp != nil && yp.pl.vp != nil && !yp.loading })
+	if yp := b.yt.player; yp.video.ID != "watching" || yp.resume != 95*time.Second {
+		t.Fatalf("relaunch opened %q at %v, want watching at 1m35s", yp.video.ID, yp.resume)
 	}
 }

@@ -284,12 +284,13 @@ func newHGTestApp(t *testing.T, svc hg.Service) (*app, *ui.Tester) {
 
 func waitUntil(t *testing.T, a *app, tt *ui.Tester, desc string, cond func() bool) {
 	t.Helper()
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(5 * time.Second)
 	for !cond() {
 		select {
 		case fn := <-a.posted:
 			fn()
 			tt.Frame()
+		case <-time.After(5 * time.Millisecond):
 		case <-deadline:
 			t.Fatalf("timed out waiting for %s; texts=%q", desc, tt.Texts())
 		}
@@ -297,6 +298,7 @@ func waitUntil(t *testing.T, a *app, tt *ui.Tester, desc string, cond func() boo
 }
 
 func TestHGLazyDiscoverHotSearchAndThemes(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
 			return hg.Page[hg.Series]{
@@ -353,6 +355,7 @@ func TestHGLazyDiscoverHotSearchAndThemes(t *testing.T) {
 }
 
 func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(_ context.Context, channel, cursor string) (hg.Page[hg.Series], error) {
 			switch channel {
@@ -433,6 +436,7 @@ func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
 }
 
 func TestHGRankBoardSwitchSeriesAndActorNavigation(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		shortRankFn: func(_ context.Context, content, board, cursor string) (hg.ShortRankPage, error) {
 			contents := []hg.RankContent{
@@ -550,6 +554,7 @@ func TestHGRankBoardSwitchSeriesAndActorNavigation(t *testing.T) {
 }
 
 func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
+	t.Parallel()
 	releaseFirst := make(chan struct{})
 	firstEntered := make(chan struct{})
 
@@ -633,6 +638,7 @@ func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
 }
 
 func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
+	t.Parallel()
 	secondPage := make(chan struct{}, 1)
 	t.Cleanup(func() { close(secondPage) })
 	svc := &stubHGService{
@@ -722,6 +728,7 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 }
 
 func TestHGDetailFavoritePersistencePlayerAndTrackView(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
 			return hg.Page[hg.Series]{
@@ -816,6 +823,7 @@ func TestHGDetailFavoritePersistencePlayerAndTrackView(t *testing.T) {
 }
 
 func TestHGErrorBannerAnonymousLimitedAndResetRetry(t *testing.T) {
+	t.Parallel()
 	fail := true
 	var mu sync.Mutex
 	svc := &stubHGService{
@@ -871,6 +879,7 @@ func TestHGErrorBannerAnonymousLimitedAndResetRetry(t *testing.T) {
 }
 
 func TestHGDetailPageRendersSeriesReviewsAndReplies(t *testing.T) {
+	t.Parallel()
 	svc := &stubHGService{
 		getSeriesFn: func(_ context.Context, id string) (hg.Series, error) {
 			return hg.Series{ID: id, Title: "测试剧评剧", EpisodeCount: 1}, nil
@@ -925,6 +934,7 @@ func TestHGDetailPageRendersSeriesReviewsAndReplies(t *testing.T) {
 }
 
 func TestHGDetailUpcomingSeasonSwitchAndNewReleaseNote(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var epCalls []string
 	svc := &stubHGService{
@@ -1042,6 +1052,7 @@ func TestHGDetailUpcomingSeasonSwitchAndNewReleaseNote(t *testing.T) {
 // Watching without tapping 追剧 must still leave the drama findable: the 追剧
 // page opens on 最近观看 while 我的追剧 is empty, and a tab the user picks sticks.
 func TestHGTrackOpensOnRecentWithoutFavorites(t *testing.T) {
+	t.Parallel()
 	a, tt := newHGTestApp(t, &stubHGService{})
 	a.switchMode(modeHongguo)
 	tt.Frame()

@@ -77,6 +77,10 @@ func watchLoop(m *Music, d time.Duration) (furthest time.Duration, wrapped bool)
 // Music with no picture opens without waiting for a picture size, plays,
 // loops over its part, and closes.
 func TestMusicOpenLoopClose(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	dir := t.TempDir()
 	writeToneWAV(t, filepath.Join(dir, "tone.wav"), 2)
 	srv := musicServer(t, dir)
@@ -120,6 +124,10 @@ func TestMusicOpenLoopClose(t *testing.T) {
 // An extensionless AAC (audio/mp4), as half of Douyin's music is, plays to
 // its end and loops from the start.
 func TestMusicExtensionlessM4ALoops(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if _, err := exec.LookPath("afconvert"); err != nil {
 		t.Skip("afconvert not found")
 	}
@@ -148,6 +156,7 @@ func TestMusicExtensionlessM4ALoops(t *testing.T) {
 // Without the Referer the CDN refuses it: OpenMusic says so rather than
 // waiting the whole of its bound.
 func TestMusicRefusedFails(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeToneWAV(t, filepath.Join(dir, "tone.wav"), 1)
 	srv := musicServer(t, dir)

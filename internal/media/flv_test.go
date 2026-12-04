@@ -346,6 +346,10 @@ func mixFLVVideoAudio(vFile, aFile []byte) []byte {
 // A live FLV with MP3 audio plays as short fMP4 fragments, and reconnects on
 // stream drop with a discontinuity.
 func TestFLVLiveReconnects(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	file := readFLVFixture(t, "avc_mp3.flv")
 	w := watchLive(t, file, func(w *liveWatch) bool {
 		for _, pl := range w.playlists {
@@ -363,6 +367,7 @@ func TestFLVLiveReconnects(t *testing.T) {
 
 // What plays nowhere natively goes to an external player.
 func TestFLVUnsupportedCodecNeedsExternalPlayer(t *testing.T) {
+	t.Parallel()
 	vp6 := rewriteFLV(readFLVFixture(t, "avc_aac.flv"), func(kind byte, data []byte) []byte {
 		if kind == flvTagVideo {
 			return append([]byte{data[0]&0xf0 | 4}, data[1:]...)

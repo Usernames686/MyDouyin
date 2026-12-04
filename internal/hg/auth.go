@@ -62,6 +62,9 @@ var authCookieNames = map[string]bool{
 
 var sessionCookieNames = []string{"sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "ssid_ucp_v1", "tt_sessionid"}
 
+// IsSessionCookie reports whether name identifies a Hongguo login session.
+func IsSessionCookie(name string) bool { return slices.Contains(sessionCookieNames, name) }
+
 type Account struct {
 	UserID    string `json:"user_id"`
 	BizUserID string `json:"biz_user_id"`
@@ -122,7 +125,8 @@ type AccountService struct {
 	sessionPath string
 	apiBase     string
 	passport    string
-	transport   http.RoundTripper // nil builds one from cfg
+	transport   http.RoundTripper // optional test override
+	rpcClient   *http.Client
 	device      func(ctx context.Context) (deviceIdentity, error)
 	hydrate     func(ctx context.Context, ids []string) (map[string]Series, error)
 	now         func() time.Time
@@ -151,20 +155,48 @@ func NewAccountService(c *Client) *AccountService {
 	if profilePath != "" {
 		s.sessionPath = filepath.Join(filepath.Dir(profilePath), sessionFileName)
 	}
+	var deviceMu sync.Mutex
+	var cached deviceIdentity
+	var cachedPath string
+	var cachedFile os.FileInfo
 	s.device = func(ctx context.Context) (deviceIdentity, error) {
-		if profilePath == "" {
+		deviceMu.Lock()
+		defer deviceMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return deviceIdentity{}, err
+		}
+		c.mu.RLock()
+		path, store, client := c.profilePath, c.profiles, c.sdk
+		c.mu.RUnlock()
+		if path == "" {
 			return deviceIdentity{}, ErrNoProfileDir
 		}
-		return loadDeviceIdentity(ctx, newProfileStore(profilePath), func(ctx context.Context) {
+		file, _ := os.Stat(path)
+		if cachedPath == path && sameProfileFile(cachedFile, file) {
+			return cached, nil
+		}
+		cachedFile = nil
+		id, err := loadDeviceIdentity(ctx, store, func(ctx context.Context) {
 			// Any anonymous read registers the guest device first.
-			_, _ = c.sdkClient().SearchCues(ctx)
+			_, _ = client.SearchCues(ctx)
 		})
+		if err == nil && file != nil {
+			after, _ := os.Stat(path)
+			if sameProfileFile(file, after) {
+				cached, cachedPath, cachedFile = id, path, after
+			}
+		}
+		return id, err
 	}
 	s.hydrate = func(ctx context.Context, ids []string) (map[string]Series, error) {
 		return hydrateSeries(ctx, c, ids)
 	}
 	s.loadSession()
 	return s
+}
+
+func sameProfileFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, register func(context.Context)) (deviceIdentity, error) {
@@ -190,21 +222,36 @@ func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, register fu
 // Reconfigure picks up a changed direct-connection setting.
 func (s *AccountService) Reconfigure(cfg Config) {
 	s.mu.Lock()
+	var old *http.Client
+	if s.cfg.Direct != cfg.Direct && s.transport == nil {
+		old, s.rpcClient = s.rpcClient, nil
+	}
 	s.cfg = cfg
 	s.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
 }
 
-func (s *AccountService) roundTripper() http.RoundTripper {
+func (s *AccountService) httpClient() *http.Client {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.transport != nil {
-		return s.transport
+	if s.rpcClient == nil {
+		tr := s.transport
+		if tr == nil {
+			built := cloneDefaultHTTPTransport()
+			if s.cfg.Direct {
+				built.Proxy = nil
+			}
+			tr = built
+		}
+		s.rpcClient = &http.Client{
+			Timeout:       20 * time.Second,
+			Transport:     tr,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
-	tr := cloneDefaultHTTPTransport()
-	if s.cfg.Direct {
-		tr.Proxy = nil
-	}
-	return tr
+	return s.rpcClient
 }
 
 func (s *AccountService) LoggedIn() bool {
@@ -303,13 +350,9 @@ func (s *AccountService) QRGenerate(ctx context.Context) (QRCode, error) {
 		return QRCode{}, ErrNoProfileDir
 	}
 	jar, _ := cookiejar.New(nil)
-	client := &http.Client{
-		Timeout:       20 * time.Second,
-		Transport:     s.roundTripper(),
-		Jar:           jar,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	attempt := &qrAttempt{jar: jar, client: client}
+	client := *s.httpClient()
+	client.Jar = jar
+	attempt := &qrAttempt{jar: jar, client: &client}
 	data, err := s.passportGET(ctx, attempt, "/passport/web/get_qrcode/")
 	if err != nil {
 		return QRCode{}, err
@@ -412,7 +455,25 @@ func (s *AccountService) QRComplete(ctx context.Context, attemptID string) (Acco
 	if attempt == nil || attempt.cand == nil {
 		return Account{}, ErrQRAttemptGone
 	}
-	cand := attempt.cand
+	return s.verifyAndSaveLogin(ctx, attempt.cand, attempt.gen)
+}
+
+// CompleteCookieLogin verifies and saves a session from the official web login.
+func (s *AccountService) CompleteCookieLogin(ctx context.Context, cookies map[string]string) (Account, error) {
+	if s.sessionPath == "" {
+		return Account{}, ErrNoProfileDir
+	}
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	cand, err := buildCookieSession(cookies, "")
+	if err != nil {
+		return Account{}, err
+	}
+	return s.verifyAndSaveLogin(ctx, cand, gen)
+}
+
+func (s *AccountService) verifyAndSaveLogin(ctx context.Context, cand *accountSession, gen uint64) (Account, error) {
 	acc, err := s.fetchProfile(ctx, cand)
 	if err != nil {
 		return Account{}, err
@@ -421,8 +482,11 @@ func (s *AccountService) QRComplete(ctx context.Context, attemptID string) (Acco
 	cand.SavedAt = s.now().Unix()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gen != attempt.gen {
-		return Account{}, errors.New("账号状态已变化，已取消这次扫码登录")
+	if s.gen != gen {
+		return Account{}, errors.New("账号状态已变化，已取消这次登录")
+	}
+	if err := ctx.Err(); err != nil {
+		return Account{}, err
 	}
 	if err := writeSessionFile(s.sessionPath, cand); err != nil {
 		return Account{}, fmt.Errorf("保存红果登录状态失败：%w", err)
@@ -482,20 +546,25 @@ func (s *AccountService) collectCredentials(ctx context.Context, attempt *qrAtte
 	for _, origin := range origins {
 		u, _ := url.Parse(origin)
 		for _, ck := range attempt.jar.Cookies(u) {
-			if authCookieNames[ck.Name] && ck.Value != "" && validHeaderToken(ck.Value) {
-				if _, dup := cookies[ck.Name]; !dup {
-					cookies[ck.Name] = ck.Value
-				}
+			if cookies[ck.Name] == "" && validHeaderToken(ck.Value) {
+				cookies[ck.Name] = ck.Value
 			}
 		}
 	}
-	hasSession := slices.ContainsFunc(sessionCookieNames, func(n string) bool { return cookies[n] != "" })
-	if token == "" && !hasSession {
-		return nil, errors.New("官网尚未下发登录态，请在手机上重新确认登录")
+	return buildCookieSession(cookies, token)
+}
+
+func buildCookieSession(cookies map[string]string, token string) (*accountSession, error) {
+	names := make([]string, 0, len(authCookieNames))
+	hasSession := false
+	for name, value := range cookies {
+		if authCookieNames[name] && validHeaderToken(value) {
+			names = append(names, name)
+			hasSession = hasSession || IsSessionCookie(name)
+		}
 	}
-	names := make([]string, 0, len(cookies))
-	for n := range cookies {
-		names = append(names, n)
+	if token == "" && !hasSession {
+		return nil, errors.New("官网尚未下发登录态，请重新登录")
 	}
 	sort.Strings(names)
 	parts := make([]string, len(names))

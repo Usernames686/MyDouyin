@@ -20,6 +20,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRemoteLibraryScheme(t *testing.T) {
+	t.Parallel()
 	const host = "nas.example"
 	certErr := &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
 	for _, lib := range []RemoteLibrary{
@@ -122,6 +123,7 @@ func TestRemoteLibraryScheme(t *testing.T) {
 }
 
 func TestRemoteLibraryHTTPSRedirect(t *testing.T) {
+	t.Parallel()
 	c := newTestClient()
 	var calls []string
 	c.api.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -148,6 +150,7 @@ func TestRemoteLibraryHTTPSRedirect(t *testing.T) {
 }
 
 func TestSubtitleCredentialsKeepHTTPS(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, url string
 		headers   map[string]string

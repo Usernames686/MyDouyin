@@ -13,8 +13,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -62,6 +62,8 @@ type StreamOptions struct {
 	// SplitMP4Audio opts Windows Douyin VOD into separate audio playback
 	// for small, recognized progressive AAC MP4s (#33).
 	SplitMP4Audio bool
+	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
+	SourceReader bool
 
 	// Loudness is what the service says of the stream's loudness; with
 	// LoudnessNorm the player levels the stream toward LoudnessTargetLUFS.
@@ -116,11 +118,13 @@ type proxyRoute struct {
 
 	// Optional one-shot cached playlist from preflight probe so the first
 	// Media Foundation request does not fetch the .m3u8 a second time.
-	mu         sync.Mutex
-	hevcRemux  *tsFMP4Plan
-	cachedBody []byte
-	cachedType string
-	cachedAt   time.Time
+	mu                 sync.Mutex
+	hevcRemux          *tsFMP4Plan
+	avcVariants        map[string]bool
+	avcProbeGeneration map[string]string
+	cachedBody         []byte
+	cachedType         string
+	cachedAt           time.Time
 
 	// Optional cached head bytes from VOD preflight so HEAD and initial Range
 	// reads respond immediately from RAM instead of paying another network RTT.
@@ -740,10 +744,16 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			if urlExt(source, "") == "" && (strings.Contains(strings.ToLower(ct), "audio/mpeg") || queryNamesMP3(source)) {
 				ext = ".mp3"
 			}
+			noHeadCache := opts.SourceReader || os.Getenv("MYDOUYIN_NO_HEAD_CACHE") == "1"
+			tryMP4Split := opts.SplitMP4Audio && splitAudioSupported && ext == ".mp4" && !route.passthrough && !noHeadCache &&
+				resp.StatusCode == http.StatusPartialContent && wholeResponse(resp) && resp.Header.Get("Content-Encoding") == ""
 			if resp.StatusCode == http.StatusPartialContent {
 				total, hasTotal := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
 				if rerr == nil && len(head) > 0 && hasTotal && total > 0 {
+					if tryMP4Split {
+						_, head = mp4ProgressiveMoov(head, uint64(total), resp.Body)
+					}
 					route.headData = head
 					route.headTotal = total
 					route.headType = ct
@@ -784,7 +794,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				// A deadline of its own: a netdisk MKV's Tracks and Cues can
 				// take more than what the preflight's has left.
 				mkvCtx, mkvCancel := context.WithTimeout(ctx, mkvProbeTimeout)
-				plan, merr := newMKVPlan(mkvCtx, client, route.source, hdrs, route.headData, route.headTotal)
+				plan, merr := newMKVPlan(mkvCtx, routeCtx, client, route.source, hdrs, route.headData, route.headTotal)
 				mkvCancel()
 				if errors.Is(merr, ErrNeedsExternalPlayer) {
 					route.dropHeadRest()
@@ -802,15 +812,13 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			if route.mkvPlan == nil && rewriteHEV1 && !route.passthrough {
 				patchHEV1InPlace(route.headData)
 			}
-			if os.Getenv("MYDOUYIN_NO_HEAD_CACHE") == "1" {
-				// An A/B of the head cache (#40): the player reads the
-				// upstream as it asks, the preflight having only checked
-				// what the stream is.
+			if noHeadCache {
+				// The compatibility download needs one fresh, complete body.
+				// The diagnostic switch also compares playback without the cache (#40).
 				route.dropHeadRest()
 				route.headData, route.headTotal = nil, 0
 			}
-			if opts.SplitMP4Audio && splitAudioSupported && ext == ".mp4" && !route.passthrough && route.mkvPlan == nil &&
-				resp.StatusCode == http.StatusPartialContent && wholeResponse(resp) && resp.Header.Get("Content-Encoding") == "" {
+			if tryMP4Split && route.mkvPlan == nil {
 				route.mp4 = newMP4Split(route)
 			}
 			VideoDiagf("proxy preflight HTTP %d head=%d total=%d headRest=%v", resp.StatusCode, len(route.headData), route.headTotal, route.headRest != nil)
@@ -1004,7 +1012,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if route.split.accept(ts) {
-			ts = stripTS(ts, isVideoStreamType)
+			ts = stripTS(ts, false)
 		}
 		serveBytesWithRange(w, r, "video/mp2t", ts)
 		return

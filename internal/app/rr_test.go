@@ -500,6 +500,7 @@ func waitRRPost(t *testing.T, a *app, tt *ui.Tester, cond func() bool) {
 }
 
 func TestRRModeSwitchPersistenceAndSuspend(t *testing.T) {
+	t.Parallel()
 	initCalls := 0
 	svc := &stubRRService{
 		dramaPageFn: func(_ context.Context, dramaID, _ string, _ bool) (rr.DramaDetail, error) {
@@ -568,6 +569,7 @@ func TestRRModeSwitchPersistenceAndSuspend(t *testing.T) {
 		t.Fatalf("initCalls = %d, want 1", initCalls)
 	}
 
+	flushTestSettings(t, a)
 	reloaded := &app{}
 	reloaded.loadSettings(settingsPath)
 	if reloaded.mode != modeRenren {
@@ -617,6 +619,7 @@ func TestRRModeSwitchPersistenceAndSuspend(t *testing.T) {
 // The 短剧 channel is a 猜你喜欢 flow and nothing else: its dramas show on
 // entry, and 加载更多 goes on from where the last batch ended.
 func TestRRHomeShowsInfoFlowChannel(t *testing.T) {
+	t.Parallel()
 	var asked []int
 	svc := &stubRRService{
 		categoriesFn: func(context.Context) ([]rr.Channel, error) {
@@ -652,6 +655,7 @@ func TestRRHomeShowsInfoFlowChannel(t *testing.T) {
 }
 
 func TestRRBrowseHomeFilterRankAndSearch(t *testing.T) {
+	t.Parallel()
 	svc := &stubRRService{
 		categoriesFn: func(context.Context) ([]rr.Channel, error) {
 			return []rr.Channel{
@@ -808,6 +812,7 @@ func TestRRBrowseHomeFilterRankAndSearch(t *testing.T) {
 }
 
 func TestRRZeroRedundantResolvePlayAndCDNFailover(t *testing.T) {
+	t.Parallel()
 	t.Run("InitialPlaySkipsResolvePlay", func(t *testing.T) {
 		svc := &stubRRService{
 			dramaPageFn: func(_ context.Context, dramaID, _ string, _ bool) (rr.DramaDetail, error) {
@@ -922,6 +927,7 @@ func TestRRZeroRedundantResolvePlayAndCDNFailover(t *testing.T) {
 }
 
 func TestRRQualityGatingVIPPreRollAndWebRestriction(t *testing.T) {
+	t.Parallel()
 	t.Run("QualityGatingAndPlayableSwitch", func(t *testing.T) {
 		qSD := rr.QualityOption{Code: "SD", Label: "标清", CanPlay: true}
 		qLogin := rr.QualityOption{Code: "HD", Label: "高清", CanPlay: false, CanShowLogin: true}
@@ -1103,6 +1109,7 @@ func TestRRQualityGatingVIPPreRollAndWebRestriction(t *testing.T) {
 }
 
 func TestRREpisodeStepDanmakuCommentsAndCheckpoint(t *testing.T) {
+	t.Parallel()
 	svc := &stubRRService{
 		dramaPageFn: func(_ context.Context, dramaID, _ string, _ bool) (rr.DramaDetail, error) {
 			return rr.DramaDetail{
@@ -1257,6 +1264,7 @@ func TestRREpisodeStepDanmakuCommentsAndCheckpoint(t *testing.T) {
 }
 
 func TestRRAuthSMSCaptchaQRAndWebLogin(t *testing.T) {
+	t.Parallel()
 	t.Run("SMSLoginWithCaptchaRetryAndPlayerRefresh", func(t *testing.T) {
 		var mu sync.Mutex
 		var sendCalls []string
@@ -1492,6 +1500,7 @@ func TestRRAuthSMSCaptchaQRAndWebLogin(t *testing.T) {
 }
 
 func TestRRHubIntegrationSearchAndOpenItem(t *testing.T) {
+	t.Parallel()
 	svc := &stubRRService{
 		searchFn: func(_ context.Context, keyword, _ string, _ int) (rr.Page[rr.Drama], error) {
 			return rr.Page[rr.Drama]{
@@ -1874,6 +1883,7 @@ func TestRRSearchPickRecentSuggestAndHubEverywhere(t *testing.T) {
 }
 
 func TestRRSeasonSwitcherLabelsAndNavigation(t *testing.T) {
+	t.Parallel()
 	const secondaryJSON = `{"code":"0000","msg":"Success","data":{"dramaSeriesList":[` +
 		`{"dramaId":39634,"dramaType":"TV","name":"终极名单","seriesName":"第一季","cover":""},` +
 		`{"dramaId":53657,"dramaType":"TV","name":"终极名单：黑狼","seriesName":"黑狼","cover":""},` +
@@ -1998,6 +2008,7 @@ func TestRRSeasonSwitcherLabelsAndNavigation(t *testing.T) {
 }
 
 func TestRRLiveAVFoundationPlayback(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("DY_RR_LIVE") != "1" {
 		t.Skip("set DY_RR_LIVE=1 to verify live Renren Video native playback")
 	}
