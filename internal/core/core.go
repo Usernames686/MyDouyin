@@ -173,23 +173,24 @@ func lanIP() string {
 	return pickLANIP(routeIP, ifaces)
 }
 
-func (iface lanIface) usable() bool {
-	if iface.flags&net.FlagUp == 0 || iface.flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
-		return false
-	}
+func (iface lanIface) up() bool {
+	return iface.flags&net.FlagUp != 0 && iface.flags&(net.FlagLoopback|net.FlagPointToPoint) == 0
+}
+
+func (iface lanIface) virtualName() bool {
 	name := strings.ToLower(iface.name)
 	if strings.TrimRight(name, "0123456789") == "lo" { // lo, lo0, etc.
-		return false
+		return true
 	}
 	for _, prefix := range []string{
 		"tun", "utun", "tap", "wg", "wintun", "wireguard", "tailscale", "ppp", "zt",
 		"docker", "veth", "bridge", "loopback", "clash", "mihomo", "surge", "sing-box", "singbox",
 	} {
 		if strings.HasPrefix(name, prefix) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 var (
@@ -199,11 +200,12 @@ var (
 )
 
 func pickLANIP(routeIP net.IP, ifaces []lanIface) string {
-	best, bestRank := "127.0.0.1", 0
+	best, bestRank := "127.0.0.1", -1
 	for _, iface := range ifaces {
-		if !iface.usable() {
+		if !iface.up() {
 			continue
 		}
+		virtual := iface.virtualName()
 		for _, addr := range iface.addrs {
 			n, ok := addr.(*net.IPNet)
 			if !ok {
@@ -213,9 +215,15 @@ func pickLANIP(routeIP net.IP, ifaces []lanIface) string {
 			if !ok || !ip.IsGlobalUnicast() || benchmarkPrefix.Contains(ip) {
 				continue
 			}
+			onRoute := ip.IsPrivate() && n.IP.Equal(routeIP)
+			if virtual && !onRoute {
+				continue
+			}
 			rank := 1
 			switch {
-			case ip.IsPrivate() && n.IP.Equal(routeIP):
+			case virtual:
+				rank = 0
+			case onRoute:
 				return ip.String()
 			case homeLANPrefix.Contains(ip):
 				rank = 4

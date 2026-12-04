@@ -178,7 +178,15 @@ func TestPickLANIP(t *testing.T) {
 		{"no unicast IPv4", "", []lanIface{
 			iface("eth0", up, "0.0.0.0", "127.0.0.2", "224.0.0.1", "255.255.255.255", "fd00::1"),
 		}, "127.0.0.1"},
-		{"no eligible interface", "10.0.0.4", []lanIface{
+		{"real bridge is the only LAN", "192.168.2.20", []lanIface{
+			iface("bridge0", up, "192.168.2.20"),
+			iface("utun3", net.FlagUp|net.FlagPointToPoint, "172.19.0.1"),
+		}, "192.168.2.20"},
+		{"real LAN before routed bridge", "10.1.0.2", []lanIface{
+			iface("bridge100", up, "10.1.0.2"),
+			iface("en0", up, "192.168.1.8"),
+		}, "192.168.1.8"},
+		{"no eligible interface", "", []lanIface{
 			iface("eth0", net.FlagBroadcast, "10.0.0.1"),
 			iface("vpn0", net.FlagUp|net.FlagPointToPoint, "10.0.0.2"),
 			iface("pseudo0", net.FlagUp|net.FlagLoopback, "10.0.0.3"),
